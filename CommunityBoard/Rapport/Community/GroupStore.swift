@@ -1,0 +1,431 @@
+//
+//  GroupStore.swift
+//  Rapport
+//
+
+import Foundation
+import Combine
+
+// 커뮤니티 데이터 저장소
+@MainActor
+final class GroupStore: ObservableObject {
+    // 화면에서 함께 사용하는 커뮤니티 데이터
+    @Published private(set) var snapshot: CommunitySnapshot
+    // 데이터 로딩 및 저장 상태
+    @Published private(set) var isReady: Bool
+    @Published private(set) var isLoading = false
+    @Published private(set) var isSaving = false
+    // 오류 알림 내용
+    @Published var errorMessage: String?
+
+    // 현재 사용자와 저장소
+    let currentUserId: UUID
+    private let persistence: any CommunityPersistence
+
+    init(
+        currentUserId: UUID = CommunitySample.currentUserId,
+        initialSnapshot: CommunitySnapshot? = nil,
+        persistence: any CommunityPersistence = LocalCommunityRepository()
+    ) {
+        self.currentUserId = currentUserId
+        self.persistence = persistence
+        snapshot = initialSnapshot ?? CommunitySnapshot()
+        isReady = initialSnapshot != nil
+    }
+
+    // 미리보기용 데이터 생성
+    static func preview() -> GroupStore {
+        GroupStore(initialSnapshot: CommunitySample.make(), persistence: MemoryCommunityRepository())
+    }
+
+    // 커뮤니티 데이터 불러오기
+    func load() async {
+        guard !isReady, !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let stored = try await persistence.load()
+            let next = stored ?? CommunitySample.make()
+            guard next.schemaVersion == 2 else { throw CommunityError.unsupportedData }
+            if stored == nil { try await persistence.save(next) }
+            snapshot = next
+            isReady = true
+            errorMessage = nil
+        } catch {
+            // 읽기 실패 시 원본 데이터를 유지하고 오류 표시
+            errorMessage = "데이터를 불러오지 못했습니다. 원본은 유지됩니다. \(error.localizedDescription)"
+        }
+    }
+
+    // 변경 내용 저장 후 화면 데이터 갱신
+    private func transaction(_ change: (inout CommunitySnapshot) throws -> Void) async throws {
+        guard isReady else { throw CommunityError.notReady }
+        guard !isSaving else { throw CommunityError.busy }
+        isSaving = true
+        defer { isSaving = false }
+        var next = snapshot
+        try change(&next)
+        // 사용 중인 이미지 경로 수집
+        let references = Set(
+            next.posts.compactMap(\.imageUrl) + next.local.drafts.compactMap(\.imageUrl)
+                + next.communities.compactMap(\.image) + next.local.users.compactMap(\.imageUrl)
+        )
+        next.local.images = next.local.images.filter { references.contains($0.key) }
+        // 파일 저장 성공 후 화면에 반영
+        try await persistence.save(next)
+        snapshot = next
+    }
+
+    // 작업 실행 및 오류 처리
+    func perform(_ action: @MainActor () async throws -> Void) async {
+        do { try await action() } catch { errorMessage = error.localizedDescription }
+    }
+
+    // 모임 정보 가져오기
+    func group(_ communityId: UUID) -> Community? {
+        snapshot.communities.first { $0.communityId == communityId && isJoined(communityId) }
+    }
+
+    // 가입 여부 확인
+    func isJoined(_ communityId: UUID) -> Bool {
+        snapshot.members.contains {
+            $0.communityId == communityId && $0.userId == currentUserId && $0.isActive
+        }
+    }
+
+    // 운영자 여부 확인
+    func isOwner(_ communityId: UUID) -> Bool {
+        snapshot.members.contains {
+            $0.communityId == communityId && $0.userId == currentUserId && $0.isActive && $0.role == .owner
+        }
+    }
+
+    // 작성자 이름 가져오기
+    func displayName(_ userId: UUID) -> String {
+        snapshot.local.users.first { $0.userId == userId }?.name ?? "모임 멤버"
+    }
+
+    // 작성자 프로필 이미지 가져오기
+    func profileImage(_ userId: UUID) -> String? {
+        snapshot.local.users.first { $0.userId == userId }?.imageUrl
+    }
+
+    // 저장한 이미지 가져오기
+    func imageData(_ reference: String?) -> Data? {
+        guard let reference else { return nil }
+        return snapshot.local.images[reference]
+    }
+
+    // 게시글 정보 가져오기
+    func post(_ postId: UUID) -> CommunityPost? {
+        snapshot.posts.first { $0.postId == postId && isJoined($0.communityId) }
+    }
+
+    // 공지글 여부 확인
+    func isNotice(_ postId: UUID) -> Bool { snapshot.local.noticePostIds.contains(postId) }
+
+    // 모임, 내 글 메뉴, 검색어에 따른 글 목록
+    func posts(in communityId: UUID, tab: PostTab? = nil, query: String? = nil) -> [CommunityPost] {
+        guard isJoined(communityId) else { return [] }
+        return snapshot.posts.filter { post in
+            guard post.communityId == communityId else { return false }
+            if let query {
+                let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !keyword.isEmpty else { return false }
+                guard post.title.localizedCaseInsensitiveContains(keyword)
+                    || post.content.localizedCaseInsensitiveContains(keyword) else { return false }
+            }
+            switch tab {
+            case .written: return post.authorId == currentUserId
+            case .saved: return isPostSaved(post.postId)
+            case .liked: return isPostLiked(post.postId)
+            case .commented:
+                return snapshot.comments.contains { $0.postId == post.postId && $0.authorId == currentUserId }
+            case nil: return true
+            }
+        }.sorted { tab == .written ? $0.updatedAt > $1.updatedAt : $0.createdAt > $1.createdAt }
+    }
+
+    // 최근 공지글 가져오기
+    func notice(in communityId: UUID) -> CommunityPost? {
+        posts(in: communityId).first { isNotice($0.postId) }
+    }
+
+    // 내가 임시저장한 글 목록
+    func drafts(in communityId: UUID) -> [LocalPostDraft] {
+        guard isJoined(communityId) else { return [] }
+        return snapshot.local.drafts.filter {
+            $0.communityId == communityId && $0.authorId == currentUserId
+        }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    // 임시저장 글 가져오기
+    func draft(_ draftId: UUID) -> LocalPostDraft? {
+        snapshot.local.drafts.first {
+            $0.draftId == draftId && $0.authorId == currentUserId && isJoined($0.communityId)
+        }
+    }
+
+    // 게시글 댓글 목록
+    func comments(for postId: UUID) -> [CommunityComment] {
+        guard post(postId) != nil else { return [] }
+        return snapshot.comments.filter { $0.postId == postId }.sorted { $0.createdAt < $1.createdAt }
+    }
+
+    // 답글의 원댓글과 대상 정보 가져오기
+    func replyLink(_ commentId: UUID) -> LocalReplyLink? {
+        snapshot.local.replyLinks.first { $0.commentId == commentId }
+    }
+
+    // 게시글 저장 여부 확인
+    func isPostSaved(_ postId: UUID) -> Bool {
+        snapshot.local.savedPosts.contains(LocalSelection(userId: currentUserId, targetId: postId))
+    }
+
+    // 좋아요 여부 확인
+    func isPostLiked(_ postId: UUID) -> Bool {
+        snapshot.local.likedPosts.contains(LocalSelection(userId: currentUserId, targetId: postId))
+    }
+
+    // 게시글 좋아요 수
+    func likeCount(_ postId: UUID) -> Int {
+        snapshot.local.likedPosts.filter { $0.targetId == postId }.count
+    }
+
+    // 챌린지 미리보기 목록
+    func challengeCards(in communityId: UUID, savedOnly: Bool = false) -> [LocalChallengeCard] {
+        guard isJoined(communityId) else { return [] }
+        return snapshot.local.challengeCards.filter {
+            $0.communityId == communityId && (!savedOnly || snapshot.local.savedChallenges.contains(
+                LocalSelection(userId: currentUserId, targetId: $0.challengeId)
+            ))
+        }
+    }
+
+    // 최근 검색어 목록
+    func recentSearches(in communityId: UUID) -> [String] {
+        guard isJoined(communityId) else { return [] }
+        return snapshot.local.searches.filter {
+            $0.communityId == communityId && $0.userId == currentUserId
+        }.sorted { $0.searchedAt > $1.searchedAt }.map(\.query)
+    }
+}
+
+extension GroupStore {
+    // 게시글 저장 또는 저장 해제
+    func togglePostSaved(_ postId: UUID) async throws {
+        guard post(postId) != nil else { throw CommunityError.notFound }
+        try await transaction { next in
+            Self.toggle(LocalSelection(userId: currentUserId, targetId: postId), in: &next.local.savedPosts)
+        }
+    }
+
+    // 좋아요 추가 또는 취소
+    func togglePostLike(_ postId: UUID) async throws {
+        guard post(postId) != nil else { throw CommunityError.notFound }
+        try await transaction { next in
+            Self.toggle(LocalSelection(userId: currentUserId, targetId: postId), in: &next.local.likedPosts)
+        }
+    }
+
+    // 챌린지 저장 해제
+    func removeSavedChallenge(_ challengeId: UUID) async throws {
+        guard let card = snapshot.local.challengeCards.first(where: { $0.challengeId == challengeId }),
+                isJoined(card.communityId) else { throw CommunityError.membershipRequired }
+        try await transaction { next in
+            next.local.savedChallenges.remove(LocalSelection(userId: currentUserId, targetId: challengeId))
+        }
+    }
+
+    // 게시글 임시저장
+    func saveDraft(
+        draftId: UUID?, postId: UUID?, communityId: UUID,
+        title: String, content: String, imageData: Data?, existingImage: String?
+    ) async throws -> UUID {
+        try validateWrite(communityId: communityId, postId: postId)
+        if let draftId {
+            guard let draft = draft(draftId), draft.communityId == communityId, draft.postId == postId else {
+                throw CommunityError.permissionDenied
+            }
+        }
+        let identifier = draftId ?? UUID()
+        try await transaction { next in
+            let reference = Self.attachImage(imageData, existing: existingImage, to: &next)
+            let value = LocalPostDraft(
+                draftId: identifier, communityId: communityId, authorId: currentUserId, postId: postId,
+                title: title, content: content, imageUrl: reference, updatedAt: Date()
+            )
+            next.local.drafts.removeAll { $0.draftId == identifier }
+            next.local.drafts.append(value)
+        }
+        return identifier
+    }
+
+    // 게시글 등록 또는 수정
+    func publishPost(
+        postId: UUID?, draftId: UUID?, communityId: UUID,
+        title: String, content: String, imageData: Data?, existingImage: String?
+    ) async throws -> UUID {
+        try validateWrite(communityId: communityId, postId: postId)
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, !content.isEmpty else { throw CommunityError.emptyPost }
+        if let draftId {
+            guard let draft = draft(draftId), draft.communityId == communityId, draft.postId == postId else {
+                throw CommunityError.permissionDenied
+            }
+        }
+        let identifier = postId ?? UUID()
+        try await transaction { next in
+            let reference = Self.attachImage(imageData, existing: existingImage, to: &next)
+            if let index = next.posts.firstIndex(where: { $0.postId == identifier }) {
+                // 글 ID와 최초 작성 시각을 유지하고 내용 수정
+                next.posts[index].title = title
+                next.posts[index].content = content
+                next.posts[index].imageUrl = reference
+                next.posts[index].updatedAt = Date()
+            } else {
+                next.posts.append(CommunityPost(
+                    postId: identifier, communityId: communityId, authorId: currentUserId,
+                    title: title, content: content, imageUrl: reference, createdAt: Date(), updatedAt: Date()
+                ))
+            }
+            // 등록한 글에 연결된 이전 수정 초안 정리
+            next.local.drafts.removeAll { $0.draftId == draftId || $0.postId == identifier }
+        }
+        return identifier
+    }
+
+    // 작성자와 모임 권한 확인
+    private func validateWrite(communityId: UUID, postId: UUID?) throws {
+        guard isJoined(communityId) else { throw CommunityError.membershipRequired }
+        if let postId {
+            guard let post = post(postId), post.communityId == communityId else { throw CommunityError.notFound }
+            guard post.authorId == currentUserId else { throw CommunityError.permissionDenied }
+            if isNotice(postId), !isOwner(communityId) { throw CommunityError.permissionDenied }
+        }
+    }
+
+    // 내가 작성한 글 삭제
+    func deletePost(_ postId: UUID) async throws {
+        guard let post = post(postId) else { throw CommunityError.notFound }
+        try validateWrite(communityId: post.communityId, postId: postId)
+        try await transaction { next in
+            // 원문에 연결된 댓글, 저장, 좋아요 정보 정리
+            let commentIds = Set(next.comments.filter { $0.postId == postId }.map(\.commentId))
+            next.posts.removeAll { $0.postId == postId }
+            next.comments.removeAll { $0.postId == postId }
+            next.local.replyLinks.removeAll { commentIds.contains($0.commentId) }
+            next.local.drafts.removeAll { $0.postId == postId }
+            next.local.noticePostIds.remove(postId)
+            next.local.savedPosts = next.local.savedPosts.filter { $0.targetId != postId }
+            next.local.likedPosts = next.local.likedPosts.filter { $0.targetId != postId }
+        }
+    }
+
+    // 임시저장 글 삭제
+    func deleteDraft(_ draftId: UUID) async throws {
+        guard draft(draftId) != nil else { throw CommunityError.permissionDenied }
+        try await transaction { next in next.local.drafts.removeAll { $0.draftId == draftId } }
+    }
+
+    // 댓글 또는 답글 등록
+    func addComment(postId: UUID, content: String, replyingTo: UUID? = nil) async throws {
+        guard post(postId) != nil else { throw CommunityError.membershipRequired }
+        let content = content.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else { throw CommunityError.emptyComment }
+        var link: LocalReplyLink?
+        let identifier = UUID()
+        if let replyingTo {
+            guard let target = comments(for: postId).first(where: { $0.commentId == replyingTo }) else {
+                throw CommunityError.notFound
+            }
+            // 답글의 답글도 원댓글 아래에 표시
+            let parentId = replyLink(replyingTo)?.parentCommentId ?? replyingTo
+            link = LocalReplyLink(
+                commentId: identifier, parentCommentId: parentId, mentionedUserId: target.authorId
+            )
+        }
+        try await transaction { next in
+            next.comments.append(CommunityComment(
+                commentId: identifier, postId: postId, authorId: currentUserId,
+                content: content, createdAt: Date(), updatedAt: Date()
+            ))
+            if let link { next.local.replyLinks.append(link) }
+        }
+    }
+
+    // 최근 검색어 저장
+    func rememberSearch(_ query: String, communityId: UUID) async throws {
+        guard isJoined(communityId) else { throw CommunityError.membershipRequired }
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        try await transaction { next in
+            // 같은 검색어를 제거하고 최근 검색 순으로 정렬
+            var entries = next.local.searches.filter {
+                $0.communityId == communityId && $0.userId == currentUserId
+                    && $0.query.caseInsensitiveCompare(query) != .orderedSame
+            }.sorted { $0.searchedAt > $1.searchedAt }
+            entries.insert(LocalSearch(
+                communityId: communityId, userId: currentUserId, query: query, searchedAt: Date()
+            ), at: 0)
+            next.local.searches.removeAll { $0.communityId == communityId && $0.userId == currentUserId }
+            next.local.searches.append(contentsOf: entries.prefix(10))
+        }
+    }
+
+    // 신고 내용을 기기에 저장
+    func report(targetId: UUID, type: ReportTarget, reason: String) async throws {
+        switch type {
+        case .post:
+            guard post(targetId) != nil else { throw CommunityError.notFound }
+        case .comment:
+            guard let comment = snapshot.comments.first(where: { $0.commentId == targetId }),
+                    post(comment.postId) != nil else { throw CommunityError.notFound }
+        }
+        guard !snapshot.local.reports.contains(where: {
+            $0.reporterId == currentUserId && $0.targetId == targetId && $0.targetType == type
+        }) else { throw CommunityError.alreadyReported }
+        try await transaction { next in
+            next.local.reports.append(LocalReport(
+                reportId: UUID(), reporterId: currentUserId, targetId: targetId,
+                targetType: type, reason: reason, createdAt: Date()
+            ))
+        }
+    }
+
+    // 이미지 저장 후 경로 반환
+    private static func attachImage(
+        _ data: Data?, existing: String?, to snapshot: inout CommunitySnapshot
+    ) -> String? {
+        guard let data else { return existing }
+        let reference = "local://images/\(UUID().uuidString)"
+        snapshot.local.images[reference] = data
+        return reference
+    }
+
+    // 사용자별 선택 추가 또는 해제
+    private static func toggle(_ selection: LocalSelection, in selections: inout Set<LocalSelection>) {
+        if selections.contains(selection) { selections.remove(selection) } else { selections.insert(selection) }
+    }
+}
+
+// 커뮤니티 작업 오류 종류
+enum CommunityError: LocalizedError {
+    case notReady, busy, notFound, membershipRequired, permissionDenied
+    case emptyPost, emptyComment, unsupportedData, alreadyReported
+
+    var errorDescription: String? {
+        switch self {
+        case .notReady: return "데이터를 먼저 불러와 주세요."
+        case .busy: return "저장 중입니다. 잠시 후 다시 시도해 주세요."
+        case .notFound: return "대상을 찾을 수 없습니다. 목록에서 다시 선택해 주세요."
+        case .membershipRequired: return "가입한 모임에서만 이용할 수 있습니다."
+        case .permissionDenied: return "이 작업을 수행할 권한이 없습니다."
+        case .emptyPost: return "제목과 내용을 입력해 주세요."
+        case .emptyComment: return "댓글 내용을 입력해 주세요."
+        case .unsupportedData: return "지원하지 않는 저장 형식입니다."
+        case .alreadyReported: return "이미 신고한 내용입니다."
+        }
+    }
+}
