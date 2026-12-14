@@ -13,7 +13,7 @@ struct BoardEntryView: View {
     @Environment(\.dismiss) private var dismiss
 
     // 게시판 전용 데이터 저장소
-    @StateObject private var boardStore = BoardGroupStore()
+    @EnvironmentObject private var boardStore: BoardGroupStore
 
     // 게시판 상태 관리
     @State private var boardSection: BoardSection = .all

@@ -11,7 +11,37 @@ import SwiftUI
 struct MyGroupsView: View {
     @Binding var selectedTab: AppTab
     @EnvironmentObject var groupStore: GroupStore
+    @EnvironmentObject private var boardStore: BoardGroupStore
     @State private var showBoard = false
+    
+    
+    private var displayedGroups: [JoinedGroup] {
+
+        // JSON에 저장된 가입 모임
+        let savedGroups = boardStore.snapshot.communities
+            .filter { boardStore.isJoined($0.communityId) }
+            .map { community in
+
+                let memberCount = boardStore.snapshot.members.filter {
+                    $0.communityId == community.communityId
+                    && $0.isActive
+                }.count
+
+                return JoinedGroup(
+                    name: community.name,
+                    description: community.description,
+                    members: "멤버 \(memberCount)명"
+                )
+            }
+
+        // 기존 J1 모임 목록도 유지
+        let originalGroups = groupStore.joinedGroups.filter { old in
+            !savedGroups.contains { $0.name == old.name }
+        }
+
+        return originalGroups + savedGroups
+    }
+
 
     var body: some View {
         VStack(spacing: 0) {
@@ -71,8 +101,7 @@ struct MyGroupsView: View {
 
                         Spacer()
 
-                        Text("\(groupStore.joinedGroups.count)")
-                            .font(.system(size: 12, weight: .bold))
+                        Text("\(displayedGroups.count)")                            .font(.system(size: 12, weight: .bold))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(AppColors.primary)
@@ -80,8 +109,7 @@ struct MyGroupsView: View {
                     }
 
                     // 모임 카드 목록
-                    ForEach(groupStore.joinedGroups) { group in
-                        GroupCard(
+                    ForEach(displayedGroups) { group in                        GroupCard(
                             title: group.name,
                             description: group.description,
                             members: group.members
@@ -223,5 +251,6 @@ private struct ChallengeProgressCard: View {
     NavigationStack {
         MyGroupsView(selectedTab: $selectedTab)
             .environmentObject(GroupStore())
+            .environmentObject(BoardGroupStore.preview())
     }
 }

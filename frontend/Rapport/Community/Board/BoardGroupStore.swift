@@ -81,6 +81,77 @@ final class BoardGroupStore: ObservableObject {
         do { try await action() } catch { errorMessage = error.localizedDescription }
     }
 
+    
+    // 모임 생성 및 영구 저장
+    func createCommunity(
+        name: String,
+        description: String,
+        imageData: Data? = nil,
+        interest: String = "",
+        maxMembers: Int? = nil,
+        rules: String = "",
+        isPublic: Bool = true
+    ) async throws -> UUID {
+
+        let name = name.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+        let description = description.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        guard !name.isEmpty, !description.isEmpty else {
+            throw GroupCreationError.invalidInput
+        }
+
+        guard !snapshot.communities.contains(where: {
+            $0.name == name
+        }) else {
+            throw GroupCreationError.duplicateName
+        }
+
+        let communityId = UUID()
+
+        try await transaction { next in
+            var imageReference: String?
+
+            if let imageData {
+                let reference =
+                    "local://images/\(UUID().uuidString)"
+
+                next.local.images[reference] = imageData
+                imageReference = reference
+            }
+
+            let community = Community(
+                communityId: communityId,
+                name: name,
+                description: description,
+                image: imageReference,
+                rules: rules.isEmpty ? nil : rules,
+                memberLimit: maxMembers,
+                visibility: isPublic ? .public : .private,
+                ownerId: currentUserId,
+                category: interest
+            )
+
+            let owner = CommunityMember(
+                memberId: UUID(),
+                communityId: communityId,
+                userId: currentUserId,
+                role: .owner,
+                joinedAt: Date(),
+                isActive: true
+            )
+
+            next.communities.append(community)
+            next.members.append(owner)
+        }
+
+        return communityId
+    }
+
+    
     // 모임 정보 가져오기
     func group(_ communityId: UUID) -> Community? {
         snapshot.communities.first { $0.communityId == communityId && isJoined(communityId) }
@@ -426,6 +497,21 @@ enum CommunityError: LocalizedError {
         case .emptyComment: return "댓글 내용을 입력해 주세요."
         case .unsupportedData: return "지원하지 않는 저장 형식입니다."
         case .alreadyReported: return "이미 신고한 내용입니다."
+        }
+    }
+}
+
+
+private enum GroupCreationError: LocalizedError {
+    case invalidInput
+    case duplicateName
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidInput:
+            return "모임 이름과 소개를 입력해 주세요."
+        case .duplicateName:
+            return "이미 같은 이름의 모임이 있어요."
         }
     }
 }

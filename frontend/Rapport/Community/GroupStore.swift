@@ -51,6 +51,7 @@ final class GroupStore: ObservableObject {
         joinedGroups.contains { $0.name == groupName }
     }
 
+    
     // 모임 정보 가져오기
     func group(named name: String) -> JoinedGroup? {
         joinedGroups.first { $0.name == name }
