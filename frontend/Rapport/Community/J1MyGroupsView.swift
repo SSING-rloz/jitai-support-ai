@@ -11,6 +11,7 @@ import SwiftUI
 struct MyGroupsView: View {
     @Binding var selectedTab: AppTab
     @EnvironmentObject var groupStore: GroupStore
+    @State private var showBoard = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -87,6 +88,24 @@ struct MyGroupsView: View {
                         )
                     }
 
+                    
+                    Button {
+                        showBoard = true
+                    } label: {
+                        HStack {
+                            Image(systemName: "text.bubble")
+                            Text("게시판 보기")
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(AppColors.textPrimary)
+                        .padding(16)
+                        .background(AppColors.primary)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .buttonStyle(.plain)
+
                     // 참여 중인 챌린지
                     Text("참여 중인 챌린지")
                         .font(.system(size: 18, weight: .bold))
@@ -114,6 +133,9 @@ struct MyGroupsView: View {
         .background(AppColors.background)
         .safeAreaInset(edge: .bottom, spacing: 0){
             BottomNavigationBar(selectedTab: $selectedTab)
+        }
+        .sheet(isPresented: $showBoard) {
+            BoardEntryView()
         }
     }
 }
