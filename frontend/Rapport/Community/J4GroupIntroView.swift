@@ -12,12 +12,17 @@ import SwiftUI
 struct GroupIntroView: View {
 
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject var groupStore: GroupStore
+    @EnvironmentObject private var boardStore: BoardGroupStore
     
     let groupName: String
+    let groupDescription: String
+    let groupCategory: String
 
     // 가입 완료 알림창 표시 여부
     @State private var showJoinAlert = false
+    @State private var joinSucceeded = false
+    @State private var alertMessage = ""
+    @State private var isJoining = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -93,8 +98,12 @@ struct GroupIntroView: View {
                         description: "자신의 속도에 맞춰 활동에 참여해요."
                     )
 
-                    // 즉시 가입 버튼
-                    if groupStore.isJoined(groupName) {
+                    
+                    // 실제 저장된 데이터 기준 가입 여부
+                    if let community = boardStore.snapshot.communities.first(
+                        where: { $0.name == groupName }
+                    ), boardStore.isJoined(community.communityId) {
+
                         Text("이미 가입한 모임이에요")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(AppColors.textSecondary)
@@ -102,28 +111,55 @@ struct GroupIntroView: View {
                             .frame(height: 52)
                             .background(AppColors.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
+
                     } else {
+
                         PrimaryButton(title: "모임 가입하기") {
-                            groupStore.join(groupName)
-                            showJoinAlert = true
+                            Task { @MainActor in
+                                isJoining = true
+                                defer { isJoining = false }
+
+                                do {
+                                    _ = try await boardStore.joinDiscoveredCommunity(
+                                        name: groupName,
+                                        description: groupDescription,
+                                        category: groupCategory
+                                    )
+
+                                    joinSucceeded = true
+                                    alertMessage = "\(groupName) 모임에 가입했어요!"
+
+                                } catch {
+                                    joinSucceeded = false
+                                    alertMessage = error.localizedDescription
+                                }
+
+                                showJoinAlert = true
+                            }
                         }
+                        .disabled(
+                            !boardStore.isReady
+                            || boardStore.isSaving
+                            || isJoining
+                        )
                     }
+
                 }
                 .padding(20)
             }
         }
         .background(AppColors.background)
         .toolbar(.hidden, for: .navigationBar)
-        .alert(
-            "가입 완료!",
-            isPresented: $showJoinAlert
-        ) {
+        .alert("모임 가입", isPresented: $showJoinAlert) {
             Button("확인") {
-                dismiss()
+                if joinSucceeded {
+                    dismiss()
+                }
             }
         } message: {
-            Text("\(groupName) 모임에 가입했어요!")
+            Text(alertMessage)
         }
+
     }
 
     // 모임 규칙 카드
@@ -155,9 +191,14 @@ struct GroupIntroView: View {
     }
 }
 
+
 #Preview {
     NavigationStack {
-        GroupIntroView(groupName: "오늘도 한 걸음")
-            .environmentObject(GroupStore())
+        GroupIntroView(
+            groupName: "오늘도 한 걸음",
+            groupDescription: "작은 목표를 함께 실천하는 모임",
+            groupCategory: "생활 습관"
+        )
+        .environmentObject(BoardGroupStore.preview())
     }
 }

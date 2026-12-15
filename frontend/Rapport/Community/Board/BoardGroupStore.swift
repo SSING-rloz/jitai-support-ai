@@ -152,6 +152,104 @@ final class BoardGroupStore: ObservableObject {
     }
 
     
+    // 모임 가입 및 영구 저장
+    func joinDiscoveredCommunity(
+        name: String,
+        description: String,
+        category: String
+    ) async throws -> UUID {
+
+        let name = name.trimmingCharacters(
+            in: .whitespacesAndNewlines
+        )
+
+        guard !name.isEmpty else {
+            throw CommunityError.notFound
+        }
+
+        // 이미 저장소에 존재하는 모임인 경우
+        if let existing = snapshot.communities.first(
+            where: { $0.name == name }
+        ) {
+            // 이미 가입했다면 중복 가입하지 않음
+            if isJoined(existing.communityId) {
+                return existing.communityId
+            }
+
+            try await transaction { next in
+                // 이전에 탈퇴한 회원이면 다시 활성화
+                if let index = next.members.firstIndex(where: {
+                    $0.communityId == existing.communityId
+                    && $0.userId == currentUserId
+                }) {
+                    next.members[index].isActive = true
+                    next.members[index].joinedAt = Date()
+
+                } else {
+                    next.members.append(
+                        CommunityMember(
+                            memberId: UUID(),
+                            communityId: existing.communityId,
+                            userId: currentUserId,
+                            role: .member,
+                            joinedAt: Date(),
+                            isActive: true
+                        )
+                    )
+                }
+            }
+
+            return existing.communityId
+        }
+
+        // 예시 목록에만 존재하는 모임을 로컬에 등록
+        let communityId = UUID()
+        let ownerId = UUID()
+
+        try await transaction { next in
+            let community = Community(
+                communityId: communityId,
+                name: name,
+                description: description,
+                image: nil,
+                rules: nil,
+                memberLimit: nil,
+                visibility: .public,
+                ownerId: ownerId,
+                category: category
+            )
+
+            next.communities.append(community)
+
+            // 예시 운영자
+            next.members.append(
+                CommunityMember(
+                    memberId: UUID(),
+                    communityId: communityId,
+                    userId: ownerId,
+                    role: .owner,
+                    joinedAt: Date(),
+                    isActive: true
+                )
+            )
+
+            // 현재 사용자 가입
+            next.members.append(
+                CommunityMember(
+                    memberId: UUID(),
+                    communityId: communityId,
+                    userId: currentUserId,
+                    role: .member,
+                    joinedAt: Date(),
+                    isActive: true
+                )
+            )
+        }
+
+        return communityId
+    }
+
+    
     // 모임 정보 가져오기
     func group(_ communityId: UUID) -> Community? {
         snapshot.communities.first { $0.communityId == communityId && isJoined(communityId) }

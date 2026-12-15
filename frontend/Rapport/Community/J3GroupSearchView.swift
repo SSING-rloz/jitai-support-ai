@@ -143,10 +143,15 @@ struct GroupSearchView: View {
                     } else {
                         ForEach(filteredGroups) { group in
                             NavigationLink {
-                                GroupIntroView(groupName: group.name)
+                                GroupIntroView(
+                                    groupName: group.name,
+                                    groupDescription: group.description,
+                                    groupCategory: group.category
+                                )
                             } label: {
                                 SearchGroupCard(group: group)
                             }
+
                             .buttonStyle(.plain)
                         }
                     }
@@ -207,5 +212,6 @@ private struct SearchGroupCard: View {
 
     NavigationStack {
         GroupSearchView(selectedTab: $selectedTab)
+            .environmentObject(BoardGroupStore.preview())
     }
 }
