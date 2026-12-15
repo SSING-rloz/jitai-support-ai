@@ -20,7 +20,7 @@ enum CommunityRoute: Hashable {
 
 struct ContentView: View {
 
-    @State private var selectedTab: AppTab = .community
+    @State private var selectedTab: AppTab = .home
     @StateObject private var boardStore = BoardGroupStore()
 
     // 화면 이동 기록
@@ -56,8 +56,7 @@ struct ContentView: View {
                 }
 
             case .home:
-                placeholderView("홈")
-
+                HomeView(selectedTab: $selectedTab)
             case .chat:
                 placeholderView("AI 대화")
 

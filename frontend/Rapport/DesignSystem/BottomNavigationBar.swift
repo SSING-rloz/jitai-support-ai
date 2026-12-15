@@ -41,7 +41,10 @@ enum AppTab: Int, CaseIterable {
 struct BottomNavigationBar: View {
 
     @Binding var selectedTab: AppTab
-
+    
+    // 홈에서 기록 버튼을 눌렀을 때 실행할 동작
+    var onRecordTap: (() -> Void)? = nil
+    
     var body: some View {
         HStack(spacing: 0) {
             ForEach(AppTab.allCases, id: \.self) { tab in
@@ -64,7 +67,15 @@ struct BottomNavigationBar: View {
         let isSelected = selectedTab == tab
 
         return Button {
-            selectedTab = tab
+            
+            if tab == .record, let onRecordTap {
+                // 홈 화면에서 기록 버튼 클릭 시
+                onRecordTap()
+            } else {
+                // 기존 탭 이동 기능
+                selectedTab = tab
+            }
+            
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: tab.icon)
