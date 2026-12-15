@@ -20,8 +20,7 @@ struct BoardEntryView: View {
     @State private var path: [BoardRoute] = []
     @State private var noticeMessage: String?
 
-    private let communityId = CommunitySample.communityId
-
+    let communityId: UUID
     var body: some View {
         NavigationStack(path: $path) {
             Group {

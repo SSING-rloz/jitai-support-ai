@@ -13,34 +13,30 @@ struct MyGroupsView: View {
     @EnvironmentObject var groupStore: GroupStore
     @EnvironmentObject private var boardStore: BoardGroupStore
     @State private var showBoard = false
+    @State private var selectedCommunityId: UUID?
     
     
-    private var displayedGroups: [JoinedGroup] {
 
-        // JSON에 저장된 가입 모임
-        let savedGroups = boardStore.snapshot.communities
-            .filter { boardStore.isJoined($0.communityId) }
-            .map { community in
-
-                let memberCount = boardStore.snapshot.members.filter {
-                    $0.communityId == community.communityId
-                    && $0.isActive
-                }.count
-
-                return JoinedGroup(
-                    name: community.name,
-                    description: community.description,
-                    members: "멤버 \(memberCount)명"
-                )
-            }
-
-        // 기존 J1 모임 목록도 유지
-        let originalGroups = groupStore.joinedGroups.filter { old in
-            !savedGroups.contains { $0.name == old.name }
+    private var savedCommunities: [Community] {
+        boardStore.snapshot.communities.filter {
+            boardStore.isJoined($0.communityId)
         }
-
-        return originalGroups + savedGroups
     }
+
+    private var exampleGroups: [JoinedGroup] {
+        groupStore.joinedGroups.filter { group in
+            !savedCommunities.contains {
+                $0.name == group.name
+            }
+        }
+    }
+
+    private func memberCount(for communityId: UUID) -> Int {
+        boardStore.snapshot.members.filter {
+            $0.communityId == communityId && $0.isActive
+        }.count
+    }
+
 
 
     var body: some View {
@@ -101,25 +97,42 @@ struct MyGroupsView: View {
 
                         Spacer()
 
-                        Text("\(displayedGroups.count)")                            .font(.system(size: 12, weight: .bold))
-                            .padding(.horizontal, 8)
+                        Text("\(exampleGroups.count + savedCommunities.count)")                            .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(AppColors.primary)
                             .clipShape(Capsule())
                     }
 
-                    // 모임 카드 목록
-                    ForEach(displayedGroups) { group in                        GroupCard(
+
+                    // 기존 예시 모임 목록
+                    ForEach(exampleGroups) { group in
+                        GroupCard(
                             title: group.name,
                             description: group.description,
                             members: group.members
                         )
                     }
 
+                    // 실제 저장된 모임 목록
+                    ForEach(savedCommunities) { community in
+                        Button {
+                            selectedCommunityId = community.communityId
+                            showBoard = true
+                        } label: {
+                            GroupCard(
+                                title: community.name,
+                                description: community.description,
+                                members: "멤버 \(memberCount(for: community.communityId))명"
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+
                     
                     Button {
-                        showBoard = true
-                    } label: {
+                        selectedCommunityId = CommunitySample.communityId
+                        showBoard = true                    } label: {
                         HStack {
                             Image(systemName: "text.bubble")
                             Text("게시판 보기")
@@ -163,8 +176,9 @@ struct MyGroupsView: View {
             BottomNavigationBar(selectedTab: $selectedTab)
         }
         .sheet(isPresented: $showBoard) {
-            BoardEntryView()
-        }
+            if let selectedCommunityId {
+                BoardEntryView(communityId: selectedCommunityId)
+            }        }
     }
 }
 
