@@ -10,7 +10,6 @@ import SwiftUI
 
 struct MyGroupsView: View {
     @Binding var selectedTab: AppTab
-    @EnvironmentObject var groupStore: GroupStore
     @EnvironmentObject private var boardStore: BoardGroupStore
     @State private var showBoard = false
     @State private var selectedCommunityId: UUID?
@@ -23,13 +22,6 @@ struct MyGroupsView: View {
         }
     }
 
-    private var exampleGroups: [JoinedGroup] {
-        groupStore.joinedGroups.filter { group in
-            !savedCommunities.contains {
-                $0.name == group.name
-            }
-        }
-    }
 
     private func memberCount(for communityId: UUID) -> Int {
         boardStore.snapshot.members.filter {
@@ -97,21 +89,13 @@ struct MyGroupsView: View {
 
                         Spacer()
 
-                        Text("\(exampleGroups.count + savedCommunities.count)")                            .padding(.horizontal, 8)
+                        Text("\(savedCommunities.count)")                         .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(AppColors.primary)
                             .clipShape(Capsule())
                     }
 
 
-                    // 기존 예시 모임 목록
-                    ForEach(exampleGroups) { group in
-                        GroupCard(
-                            title: group.name,
-                            description: group.description,
-                            members: group.members
-                        )
-                    }
 
                     // 실제 저장된 모임 목록
                     ForEach(savedCommunities) { community in
@@ -129,23 +113,7 @@ struct MyGroupsView: View {
                     }
 
 
-                    
-                    Button {
-                        selectedCommunityId = CommunitySample.communityId
-                        showBoard = true                    } label: {
-                        HStack {
-                            Image(systemName: "text.bubble")
-                            Text("게시판 보기")
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                        }
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(AppColors.textPrimary)
-                        .padding(16)
-                        .background(AppColors.primary)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                    }
-                    .buttonStyle(.plain)
+
 
                     // 참여 중인 챌린지
                     Text("참여 중인 챌린지")
@@ -264,7 +232,6 @@ private struct ChallengeProgressCard: View {
 
     NavigationStack {
         MyGroupsView(selectedTab: $selectedTab)
-            .environmentObject(GroupStore())
             .environmentObject(BoardGroupStore.preview())
     }
 }

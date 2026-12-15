@@ -21,7 +21,6 @@ enum CommunityRoute: Hashable {
 struct ContentView: View {
 
     @State private var selectedTab: AppTab = .community
-    @StateObject private var groupStore = GroupStore()
     @StateObject private var boardStore = BoardGroupStore()
 
     // 화면 이동 기록
@@ -69,7 +68,6 @@ struct ContentView: View {
                 placeholderView("마이페이지")
             }
         }
-        .environmentObject(groupStore)
         .environmentObject(boardStore)
         .task {
             await boardStore.load()

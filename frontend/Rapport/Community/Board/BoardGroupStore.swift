@@ -249,6 +249,52 @@ final class BoardGroupStore: ObservableObject {
         return communityId
     }
 
+    // UUID를 기준으로 기존 모임에 가입
+    func joinCommunity(communityId: UUID) async throws {
+
+        // 실제 존재하는 모임인지 확인
+        guard let community = snapshot.communities.first(
+            where: { $0.communityId == communityId }
+        ) else {
+            throw CommunityError.notFound
+        }
+
+        // 이미 가입한 경우 중복 처리하지 않음
+        if isJoined(communityId) {
+            return
+        }
+
+        // 공개 모임만 일반 가입 허용
+        guard community.visibility == .public else {
+            throw CommunityError.permissionDenied
+        }
+
+        try await transaction { next in
+
+            // 이전에 탈퇴한 회원이면 다시 활성화
+            if let index = next.members.firstIndex(where: {
+                $0.communityId == communityId
+                && $0.userId == currentUserId
+            }) {
+                next.members[index].isActive = true
+                next.members[index].joinedAt = Date()
+
+            } else {
+                // 처음 가입하는 회원
+                next.members.append(
+                    CommunityMember(
+                        memberId: UUID(),
+                        communityId: communityId,
+                        userId: currentUserId,
+                        role: .member,
+                        joinedAt: Date(),
+                        isActive: true
+                    )
+                )
+            }
+        }
+    }
+
     
     // 모임 정보 가져오기
     func group(_ communityId: UUID) -> Community? {

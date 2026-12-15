@@ -11,34 +11,36 @@ import SwiftUI
 struct GroupSearchView: View {
     @Binding var selectedTab: AppTab
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var boardStore: BoardGroupStore
 
     @State private var searchText = ""
     @State private var selectedCategory = "전체"
 
-    private let categories = ["전체", "마음 나눔", "생활 습관"]
 
-    private let groups = [
-        SearchGroup(
-            name: "아침을 여는 사람들",
-            description: "함께 좋은 아침 습관을 만들어요",
-            category: "생활 습관"
-        ),
-        SearchGroup(
-            name: "마음 산책 모임",
-            description: "서로의 이야기를 듣고 응원해요",
-            category: "마음 나눔"
-        ),
-        SearchGroup(
-            name: "하루 한 줄 기록",
-            description: "일상을 기록하고 공유하는 모임",
-            category: "마음 나눔"
-        ),
-        SearchGroup(
-            name: "오늘도 한 걸음",
-            description: "작은 목표를 함께 실천하는 모임",
-            category: "생활 습관"
-        )
-    ]
+    // 실제 저장소의 공개 모임 목록
+    private var groups: [SearchGroup] {
+        boardStore.snapshot.communities
+            .filter { community in
+                community.visibility == .public
+            }
+            .map { community in
+                SearchGroup(
+                    id: community.communityId,
+                    name: community.name,
+                    description: community.description,
+                    category: community.category
+                )
+            }
+    }
+
+    // 저장된 모임의 관심사를 기반으로 카테고리 구성
+    private var categories: [String] {
+        let interests = groups
+            .map(\.category)
+            .filter { !$0.isEmpty }
+
+        return ["전체"] + Array(Set(interests)).sorted()
+    }
 
     private var filteredGroups: [SearchGroup] {
         groups.filter { group in
@@ -49,7 +51,9 @@ struct GroupSearchView: View {
             let matchesSearch =
                 searchText.isEmpty ||
                 group.name.localizedCaseInsensitiveContains(searchText) ||
-                group.description.localizedCaseInsensitiveContains(searchText)
+                group.description.localizedCaseInsensitiveContains(searchText) ||
+                group.category.localizedCaseInsensitiveContains(searchText)
+
 
             return matchesCategory && matchesSearch
         }
@@ -73,7 +77,6 @@ struct GroupSearchView: View {
 
                 Spacer()
 
-                
                 NavigationLink(value: CommunityRoute.create) {
                     Image(systemName: "plus")
                         .font(.system(size: 18, weight: .semibold))
@@ -81,6 +84,9 @@ struct GroupSearchView: View {
                         .background(AppColors.primary)
                         .clipShape(Circle())
                 }
+                .frame(width: 44, height: 44)
+                .buttonStyle(.plain)
+
                 .frame(width: 44, height: 44)
                 .buttonStyle(.plain)
 
@@ -142,15 +148,16 @@ struct GroupSearchView: View {
                             .padding(.vertical, 40)
                     } else {
                         ForEach(filteredGroups) { group in
+                            
                             NavigationLink {
                                 GroupIntroView(
-                                    groupName: group.name,
-                                    groupDescription: group.description,
-                                    groupCategory: group.category
+                                    communityId: group.id
                                 )
                             } label: {
                                 SearchGroupCard(group: group)
                             }
+                            .buttonStyle(.plain)
+
 
                             .buttonStyle(.plain)
                         }
@@ -167,12 +174,14 @@ struct GroupSearchView: View {
     }
 }
 
+
 private struct SearchGroup: Identifiable {
-    let id = UUID()
+    let id: UUID
     let name: String
     let description: String
     let category: String
 }
+
 
 private struct SearchGroupCard: View {
     let group: SearchGroup

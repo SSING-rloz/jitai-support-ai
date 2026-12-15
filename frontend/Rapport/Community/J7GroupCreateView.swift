@@ -6,7 +6,6 @@ import UIKit
 struct GroupCreateView: View {
 
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var groupStore: GroupStore
     @EnvironmentObject private var boardStore: BoardGroupStore
 
     @Binding var path: [CommunityRoute]
@@ -311,7 +310,6 @@ struct GroupCreateView: View {
 #Preview {
     NavigationStack {
         GroupCreateView(path: .constant([]))
-            .environmentObject(GroupStore())
             .environmentObject(BoardGroupStore.preview())
     }
 }
