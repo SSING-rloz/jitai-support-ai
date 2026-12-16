@@ -57,12 +57,14 @@ struct ContentView: View {
 
             case .home:
                 HomeView(selectedTab: $selectedTab)
+
             case .chat:
                 ChatView(selectedTab: $selectedTab)
+
                 
             case .record:
-                placeholderView("기록")
-
+                RecordListView(selectedTab: $selectedTab)
+                
             case .myPage:
                 placeholderView("마이페이지")
             }

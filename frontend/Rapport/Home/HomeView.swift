@@ -164,12 +164,7 @@ struct HomeView: View {
         // 하단 공통 내비게이션
         .safeAreaInset(edge: .bottom, spacing: 0) {
             BottomNavigationBar(
-                selectedTab: $selectedTab,
-                onRecordTap: {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        showRecordMenu.toggle()
-                    }
-                }
+                selectedTab: $selectedTab
             )
         }
 
