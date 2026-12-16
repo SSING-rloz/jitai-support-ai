@@ -36,8 +36,8 @@ struct MyGroupsView: View {
 
             // 상단 헤더
             HStack {
-                Image(systemName: "chevron.left")
-
+                Color.clear
+                    .frame(width: 44, height: 44)
                 Spacer()
 
                 Text("내 모임")
