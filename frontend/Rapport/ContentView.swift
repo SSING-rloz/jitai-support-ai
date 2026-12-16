@@ -59,8 +59,8 @@ struct ContentView: View {
                 placeholderView("홈")
 
             case .chat:
-                placeholderView("AI 대화")
-
+                ChatView(selectedTab: $selectedTab)
+                
             case .record:
                 placeholderView("기록")
 
