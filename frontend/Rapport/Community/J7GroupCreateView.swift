@@ -6,7 +6,7 @@ import UIKit
 struct GroupCreateView: View {
 
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var groupStore: GroupStore
+    @EnvironmentObject private var boardStore: BoardGroupStore
 
     @Binding var path: [CommunityRoute]
 
@@ -20,6 +20,7 @@ struct GroupCreateView: View {
     @State private var groupRules = ""
     @State private var isPublic = true
     @State private var showError = false
+    @State private var creationErrorMessage = ""
 
     private let interests = [
         "건강", "일상", "취미", "운동",
@@ -195,7 +196,7 @@ struct GroupCreateView: View {
                     PrimaryButton(title: "모임 만들기") {
                         createGroup()
                     }
-                    .disabled(!canCreate)
+                    .disabled(!canCreate || !boardStore.isReady || boardStore.isSaving)
                     .opacity(canCreate ? 1 : 0.5)
                 }
                 .padding(20)
@@ -221,7 +222,7 @@ struct GroupCreateView: View {
         .alert("모임을 만들 수 없어요", isPresented: $showError) {
             Button("확인", role: .cancel) {}
         } message: {
-            Text("이미 같은 이름의 모임이 있거나 입력값이 올바르지 않아요.")
+            Text(creationErrorMessage)
         }
     }
 
@@ -281,27 +282,34 @@ struct GroupCreateView: View {
             in: .whitespacesAndNewlines
         )
 
-        let success = groupStore.createGroup(
-            name: name,
-            description: groupDescription,
-            imageData: imageData,
-            interest: selectedInterest,
-            maxMembers: Int(maxMembersText),
-            rules: groupRules,
-            isPublic: isPublic
-        )
+        Task {
+            do {
+                // JSON 파일에 모임 저장
+                _ = try await boardStore.createCommunity(
+                    name: name,
+                    description: groupDescription,
+                    imageData: imageData,
+                    interest: selectedInterest,
+                    maxMembers: Int(maxMembersText),
+                    rules: groupRules,
+                    isPublic: isPublic
+                )
 
-        if success {
-            path.append(.created(name))
-        } else {
-            showError = true
+                // 저장 성공 후 J8 화면으로 이동
+                path.append(.created(name))
+
+            } catch {
+                creationErrorMessage = error.localizedDescription
+                showError = true
+            }
         }
     }
+
 }
 
 #Preview {
     NavigationStack {
         GroupCreateView(path: .constant([]))
-            .environmentObject(GroupStore())
+            .environmentObject(BoardGroupStore.preview())
     }
 }

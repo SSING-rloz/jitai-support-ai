@@ -10,7 +10,26 @@ import SwiftUI
 
 struct MyGroupsView: View {
     @Binding var selectedTab: AppTab
-    @EnvironmentObject var groupStore: GroupStore
+    @EnvironmentObject private var boardStore: BoardGroupStore
+    @State private var showBoard = false
+    @State private var selectedCommunityId: UUID?
+    
+    
+
+    private var savedCommunities: [Community] {
+        boardStore.snapshot.communities.filter {
+            boardStore.isJoined($0.communityId)
+        }
+    }
+
+
+    private func memberCount(for communityId: UUID) -> Int {
+        boardStore.snapshot.members.filter {
+            $0.communityId == communityId && $0.isActive
+        }.count
+    }
+
+
 
     var body: some View {
         VStack(spacing: 0) {
@@ -70,22 +89,31 @@ struct MyGroupsView: View {
 
                         Spacer()
 
-                        Text("\(groupStore.joinedGroups.count)")
-                            .font(.system(size: 12, weight: .bold))
-                            .padding(.horizontal, 8)
+                        Text("\(savedCommunities.count)")                         .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(AppColors.primary)
                             .clipShape(Capsule())
                     }
 
-                    // 모임 카드 목록
-                    ForEach(groupStore.joinedGroups) { group in
-                        GroupCard(
-                            title: group.name,
-                            description: group.description,
-                            members: group.members
-                        )
+
+
+                    // 실제 저장된 모임 목록
+                    ForEach(savedCommunities) { community in
+                        Button {
+                            selectedCommunityId = community.communityId
+                            showBoard = true
+                        } label: {
+                            GroupCard(
+                                title: community.name,
+                                description: community.description,
+                                members: "멤버 \(memberCount(for: community.communityId))명"
+                            )
+                        }
+                        .buttonStyle(.plain)
                     }
+
+
+
 
                     // 참여 중인 챌린지
                     Text("참여 중인 챌린지")
@@ -115,6 +143,10 @@ struct MyGroupsView: View {
         .safeAreaInset(edge: .bottom, spacing: 0){
             BottomNavigationBar(selectedTab: $selectedTab)
         }
+        .sheet(isPresented: $showBoard) {
+            if let selectedCommunityId {
+                BoardEntryView(communityId: selectedCommunityId)
+            }        }
     }
 }
 
@@ -200,6 +232,6 @@ private struct ChallengeProgressCard: View {
 
     NavigationStack {
         MyGroupsView(selectedTab: $selectedTab)
-            .environmentObject(GroupStore())
+            .environmentObject(BoardGroupStore.preview())
     }
 }
