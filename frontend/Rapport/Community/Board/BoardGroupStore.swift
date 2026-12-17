@@ -81,7 +81,7 @@ final class BoardGroupStore: ObservableObject {
         do { try await action() } catch { errorMessage = error.localizedDescription }
     }
 
-    
+
     // 모임 생성 및 영구 저장
     func createCommunity(
         name: String,
@@ -151,7 +151,7 @@ final class BoardGroupStore: ObservableObject {
         return communityId
     }
 
-    
+
     // 모임 가입 및 영구 저장
     func joinDiscoveredCommunity(
         name: String,
@@ -174,6 +174,11 @@ final class BoardGroupStore: ObservableObject {
             // 이미 가입했다면 중복 가입하지 않음
             if isJoined(existing.communityId) {
                 return existing.communityId
+            }
+
+            // 비공개 모임에는 일반 검색·가입으로 참여할 수 없음
+            guard existing.visibility == .public else {
+                throw CommunityError.permissionDenied
             }
 
             try await transaction { next in
@@ -295,7 +300,101 @@ final class BoardGroupStore: ObservableObject {
         }
     }
 
-    
+
+    // MARK: - J28 모임 공개 범위 변경
+
+    func updateCommunityVisibility(
+        communityId: UUID,
+        visibility: CommunityVisibility
+    ) async throws {
+
+        // 실제 존재하는 모임인지 확인
+        guard group(communityId) != nil else {
+            throw CommunityError.notFound
+        }
+
+        // 모임 운영자만 수정 가능
+        guard isOwner(communityId) else {
+            throw CommunityError.permissionDenied
+        }
+
+        // 기존 커뮤니티 저장소를 통해 영구 저장
+        try await transaction { next in
+
+            guard let index = next.communities.firstIndex(
+                where: {
+                    $0.communityId == communityId
+                }
+            ) else {
+                throw CommunityError.notFound
+            }
+
+            next.communities[index].visibility = visibility
+        }
+    }
+
+
+    // MARK: - J29 모임 멤버 내보내기
+
+    func removeCommunityMember(
+        communityId: UUID,
+        memberId: UUID
+    ) async throws {
+
+        // 1. 모임 존재 및 가입 여부 확인
+        guard group(communityId) != nil else {
+            throw CommunityError.notFound
+        }
+
+        // 2. 모임 운영자만 내보내기 가능
+        guard isOwner(communityId) else {
+            throw CommunityError.permissionDenied
+        }
+
+        // 3. 내보낼 멤버 확인
+        guard let member = snapshot.members.first(
+            where: {
+                $0.memberId == memberId &&
+                $0.communityId == communityId &&
+                $0.isActive
+            }
+        ) else {
+            throw CommunityError.notFound
+        }
+
+        // 4. 운영진 및 자기 자신은 내보낼 수 없음
+        guard member.role == .member,
+              member.userId != currentUserId else {
+
+            throw CommunityError.permissionDenied
+        }
+
+        // 5. 기존 커뮤니티 저장소를 통한 영구 저장
+        try await transaction { next in
+
+            guard let index = next.members.firstIndex(
+                where: {
+                    $0.memberId == memberId &&
+                    $0.communityId == communityId &&
+                    $0.isActive
+                }
+            ) else {
+                throw CommunityError.notFound
+            }
+
+            // 저장 직전에도 권한 대상 재확인
+            guard next.members[index].role == .member,
+                  next.members[index].userId != currentUserId else {
+                throw CommunityError.permissionDenied
+            }
+
+            // 과거 참여 기록은 유지하고 활성 상태만 해제
+            next.members[index].isActive = false
+        }
+    }
+
+
+
     // 모임 정보 가져오기
     func group(_ communityId: UUID) -> Community? {
         snapshot.communities.first { $0.communityId == communityId && isJoined(communityId) }
