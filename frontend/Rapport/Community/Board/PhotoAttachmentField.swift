@@ -94,7 +94,7 @@ enum PhotoLoadingError: LocalizedError {
 }
 
 // 이미지 변환 처리
-private enum PhotoProcessor {
+enum PhotoProcessor {
     // 이미지 크기 조정 및 JPEG 변환
     static func compress(_ data: Data) throws -> Data {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {

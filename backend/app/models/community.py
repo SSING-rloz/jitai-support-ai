@@ -25,6 +25,13 @@ def utc_now():
     return datetime.now(timezone.utc)
 
 
+def as_utc(value: datetime) -> datetime:
+    # SQLite에서 조회한 시각에 누락된 UTC 정보 추가
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 # 모임 정보
 class Community(Base):
     __tablename__ = "community"

@@ -18,16 +18,30 @@ final class BoardGroupStore: ObservableObject {
     // 오류 알림 내용
     @Published var errorMessage: String?
 
+    @Published private(set) var discoveredCommunities: [Community] = []
+    @Published private(set) var challengesByGroup: [UUID: [CommunityChallengeResponse]] = [:]
+
+    private var summaries: [UUID: CommunityResponse] = [:]
+    private var joinedIds: Set<UUID> = []
+    private var postLikeCounts: [UUID: Int] = [:]
+    private var popularSearchesByGroup: [UUID: [String]] = [:]
+    private var boardRequests: [UUID: UUID] = [:]
+
     // 현재 사용자와 저장소
     let currentUserId: UUID
     private let persistence: any CommunityPersistence
+    let api: CommunityAPIClient?
+    let demoUser: CommunityDemoUser?
 
     init(
         currentUserId: UUID = CommunitySample.currentUserId,
         initialSnapshot: CommunitySnapshot? = nil,
-        persistence: any CommunityPersistence = LocalCommunityRepository()
+        persistence: any CommunityPersistence = LocalCommunityRepository(),
+        demoUser: CommunityDemoUser? = nil
     ) {
-        self.currentUserId = currentUserId
+        self.currentUserId = demoUser?.id ?? currentUserId
+        self.demoUser = demoUser
+        api = demoUser.map { CommunityAPIClient(demoUser: $0) }
         self.persistence = persistence
         snapshot = initialSnapshot ?? CommunitySnapshot()
         isReady = initialSnapshot != nil
@@ -40,6 +54,10 @@ final class BoardGroupStore: ObservableObject {
 
     // 커뮤니티 데이터 불러오기
     func load() async {
+        if api != nil {
+            await refreshMyCommunities()
+            return
+        }
         guard !isReady, !isLoading else { return }
         isLoading = true
         defer { isLoading = false }
@@ -55,6 +73,218 @@ final class BoardGroupStore: ObservableObject {
             // 읽기 실패 시 원본 데이터를 유지하고 오류 표시
             errorMessage = "데이터를 불러오지 못했습니다. 원본은 유지됩니다. \(error.localizedDescription)"
         }
+    }
+
+    // 네트워크 데이터는 화면 모델에 반영하고 서버의 개별 API로 변경한다.
+    func refreshMyCommunities() async {
+        guard let api, !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let items = try await api.myCommunities().items
+            try Task.checkCancellation()
+            let ids = Set(items.map(\.communityId))
+            for id in joinedIds.subtracting(ids) {
+                clearBoard(id)
+                ChallengeReminderSettingsStore.cancel(communityId: id, userId: currentUserId)
+            }
+            joinedIds = ids
+            for item in items { applySummary(item) }
+            isReady = true
+            errorMessage = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func searchCommunities(_ query: String) async {
+        guard let api else { return }
+        do {
+            let items = try await api.searchCommunities(query: query.isEmpty ? nil : query).items
+            try Task.checkCancellation()
+            discoveredCommunities = items.map(\.model)
+            for item in items { applySummary(item) }
+        } catch is CancellationError {
+            return
+        } catch let error as URLError where error.code == .cancelled {
+            return
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func refreshCommunityDetail(_ id: UUID) async {
+        guard let api else { return }
+        await perform { applySummary(try await api.communityDetail(id)) }
+    }
+
+    func refreshBoard(_ id: UUID) async {
+        guard let api else { return }
+        let request = UUID()
+        boardRequests[id] = request
+        do {
+            async let summary = api.communityDetail(id)
+            async let data = api.boardState(id)
+            async let challenges = api.challenges(in: id)
+            let result = try await (summary, data, challenges)
+            guard boardRequests[id] == request else { return }
+            try Task.checkCancellation()
+            applySummary(result.0)
+            applyBoard(result.1, id: id)
+            applyChallenges(result.2, id: id)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard boardRequests[id] == request else { return }
+            if case let CommunityAPIError.http(status, _) = error, status == 403 || status == 404 {
+                joinedIds.remove(id)
+                clearBoard(id)
+            }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func applySummary(_ item: CommunityResponse) {
+        summaries[item.communityId] = item
+        if item.isJoined { joinedIds.insert(item.communityId) } else { joinedIds.remove(item.communityId) }
+        snapshot.communities.removeAll { $0.communityId == item.communityId }
+        snapshot.communities.append(item.model)
+    }
+
+    private func clearBoard(_ id: UUID) {
+        let posts = Set(snapshot.posts.filter { $0.communityId == id }.map(\.postId))
+        let comments = Set(snapshot.comments.filter { posts.contains($0.postId) }.map(\.commentId))
+        snapshot.members.removeAll { $0.communityId == id }
+        snapshot.posts.removeAll { posts.contains($0.postId) }
+        snapshot.comments.removeAll { comments.contains($0.commentId) }
+        snapshot.local.replyLinks.removeAll { comments.contains($0.commentId) }
+        snapshot.local.noticePostIds.subtract(posts)
+        snapshot.local.likedPosts = snapshot.local.likedPosts.filter { !posts.contains($0.targetId) }
+        snapshot.local.savedPosts = snapshot.local.savedPosts.filter { !posts.contains($0.targetId) }
+        snapshot.local.drafts.removeAll { $0.communityId == id }
+        snapshot.local.searches.removeAll { $0.communityId == id }
+        popularSearchesByGroup[id] = nil
+        applyChallenges([], id: id)
+        for post in posts { postLikeCounts[post] = nil }
+    }
+
+    private func applyBoard(_ board: CommunityBoardState, id: UUID) {
+        clearBoard(id)
+        var next = snapshot
+        var users = Dictionary(uniqueKeysWithValues: next.local.users.map { ($0.userId, $0) })
+        for member in board.members {
+            next.members.append(member.member)
+            users[member.member.userId] = LocalUser(userId: member.member.userId, name: member.nickname)
+        }
+        for value in board.posts {
+            let post = value.post
+            next.posts.append(post.model)
+            users[post.authorId] = LocalUser(userId: post.authorId, name: post.authorNickname)
+            if post.postType == .notice { next.local.noticePostIds.insert(post.postId) }
+            if value.liked { next.local.likedPosts.insert(LocalSelection(userId: currentUserId, targetId: post.postId)) }
+            if value.bookmarked { next.local.savedPosts.insert(LocalSelection(userId: currentUserId, targetId: post.postId)) }
+            postLikeCounts[post.postId] = value.likeCount
+        }
+        for value in board.comments {
+            let comment = value.comment
+            next.comments.append(comment)
+            users[comment.authorId] = LocalUser(userId: comment.authorId, name: value.nickname)
+            if let parent = value.parentCommentId, let mention = value.mentionedUserId {
+                next.local.replyLinks.append(LocalReplyLink(
+                    commentId: comment.commentId, parentCommentId: parent, mentionedUserId: mention
+                ))
+            }
+        }
+        next.local.users = Array(users.values)
+        next.local.drafts.append(contentsOf: board.drafts.map(\.model))
+        next.local.searches.append(contentsOf: board.searches.recent.map {
+            LocalSearch(communityId: id, userId: currentUserId, query: $0.query, searchedAt: $0.searchedAt)
+        })
+        popularSearchesByGroup[id] = board.searches.popular
+        snapshot = next
+    }
+
+    private func applyChallenges(_ items: [CommunityChallengeResponse], id: UUID) {
+        challengesByGroup[id] = items
+        let oldIds = Set(snapshot.local.challengeCards.filter { $0.communityId == id }.map(\.challengeId))
+        snapshot.local.savedChallenges = snapshot.local.savedChallenges.filter { !oldIds.contains($0.targetId) }
+        snapshot.local.challengeCards.removeAll { $0.communityId == id }
+        for item in items {
+            snapshot.local.challengeCards.append(LocalChallengeCard(
+                challengeId: item.id, communityId: id, title: item.title,
+                period: "\(item.startDate) ~ \(item.endDate)",
+                participantText: "\(item.participantCount)명 참여", symbol: "flag"
+            ))
+            if item.bookmarked {
+                snapshot.local.savedChallenges.insert(LocalSelection(userId: currentUserId, targetId: item.id))
+            }
+        }
+    }
+
+    func memberCount(_ id: UUID) -> Int {
+        summaries[id]?.memberCount ?? snapshot.members.filter { $0.communityId == id && $0.isActive }.count
+    }
+
+    func popularSearches(_ id: UUID) -> [String] {
+        api == nil ? snapshot.local.popularSearches : popularSearchesByGroup[id, default: []]
+    }
+
+    func loadSearchResults(_ query: String, communityId: UUID, page: Int) async throws -> CommunityPostSearchPage? {
+        guard let api else { return nil }
+        let result = try await api.searchPosts(communityId: communityId, query: query, page: page)
+        try Task.checkCancellation()
+        for value in result.items { applySearchPost(value) }
+        return result
+    }
+
+    private func applySearchPost(_ value: CommunityBoardPost) {
+        let post = value.post
+        snapshot.posts.removeAll { $0.postId == post.postId }
+        snapshot.posts.append(post.model)
+        if !snapshot.local.users.contains(where: { $0.userId == post.authorId }) {
+            snapshot.local.users.append(LocalUser(userId: post.authorId, name: post.authorNickname))
+        }
+        if post.postType == .notice { snapshot.local.noticePostIds.insert(post.postId) }
+        let selection = LocalSelection(userId: currentUserId, targetId: post.postId)
+        if value.liked { snapshot.local.likedPosts.insert(selection) } else { snapshot.local.likedPosts.remove(selection) }
+        if value.bookmarked { snapshot.local.savedPosts.insert(selection) } else { snapshot.local.savedPosts.remove(selection) }
+        postLikeCounts[post.postId] = value.likeCount
+    }
+
+    func refreshPost(_ postId: UUID) async {
+        guard let api else { return }
+        do {
+            let post = try await api.postDetail(postId)
+            await refreshBoard(post.post.communityId)
+        } catch is CancellationError {
+            return
+        } catch {
+            if case let CommunityAPIError.http(status, _) = error, status == 403 || status == 404 {
+                snapshot.posts.removeAll { $0.postId == postId }
+            }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func leaveCommunity(_ id: UUID) async throws {
+        guard let api else { throw CommunityError.permissionDenied }
+        try await api.leaveCommunity(id)
+        joinedIds.remove(id)
+        clearBoard(id)
+    }
+
+    func refreshChallenges(_ id: UUID) async {
+        guard let api else { return }
+        await perform { applyChallenges(try await api.challenges(in: id), id: id) }
+    }
+
+    private func mutate<Result>(_ operation: () async throws -> Result) async throws -> Result {
+        guard !isSaving else { throw CommunityError.busy }
+        isSaving = true
+        defer { isSaving = false }
+        return try await operation()
     }
 
     // 변경 내용 저장 후 화면 데이터 갱신
@@ -110,6 +340,18 @@ final class BoardGroupStore: ObservableObject {
             throw GroupCreationError.duplicateName
         }
 
+        if let api {
+            let input = CreateCommunityRequest(
+                name: name, description: description, visibility: isPublic ? .public : .private,
+                category: interest.isEmpty ? nil : interest, memberLimit: maxMembers,
+                rules: rules.isEmpty ? nil : rules, image: CommunityMedia.reference(imageData)
+            )
+            return try await mutate {
+                let result = try await api.createCommunity(input)
+                applySummary(result)
+                return result.communityId
+            }
+        }
         let communityId = UUID()
 
         try await transaction { next in
@@ -159,6 +401,13 @@ final class BoardGroupStore: ObservableObject {
         category: String
     ) async throws -> UUID {
 
+        if api != nil {
+            guard let item = discoveredCommunities.first(where: { $0.name == name }) else {
+                throw CommunityError.notFound
+            }
+            try await joinCommunity(communityId: item.communityId)
+            return item.communityId
+        }
         let name = name.trimmingCharacters(
             in: .whitespacesAndNewlines
         )
@@ -257,6 +506,15 @@ final class BoardGroupStore: ObservableObject {
     // UUID를 기준으로 기존 모임에 가입
     func joinCommunity(communityId: UUID) async throws {
 
+        if let api {
+            if isJoined(communityId) { return }
+            try await mutate {
+                _ = try await api.joinCommunity(communityId)
+                joinedIds.insert(communityId)
+                await refreshCommunityDetail(communityId)
+            }
+            return
+        }
         // 실제 존재하는 모임인지 확인
         guard let community = snapshot.communities.first(
             where: { $0.communityId == communityId }
@@ -308,6 +566,10 @@ final class BoardGroupStore: ObservableObject {
         visibility: CommunityVisibility
     ) async throws {
 
+        if let api {
+            try await mutate { applySummary(try await api.updateVisibility(visibility, communityId: communityId)) }
+            return
+        }
         // 실제 존재하는 모임인지 확인
         guard group(communityId) != nil else {
             throw CommunityError.notFound
@@ -341,6 +603,13 @@ final class BoardGroupStore: ObservableObject {
         memberId: UUID
     ) async throws {
 
+        if let api {
+            try await mutate {
+                try await api.removeMember(memberId, communityId: communityId)
+                await refreshBoard(communityId)
+            }
+            return
+        }
         // 1. 모임 존재 및 가입 여부 확인
         guard group(communityId) != nil else {
             throw CommunityError.notFound
@@ -402,14 +671,16 @@ final class BoardGroupStore: ObservableObject {
 
     // 가입 여부 확인
     func isJoined(_ communityId: UUID) -> Bool {
-        snapshot.members.contains {
+        if api != nil { return joinedIds.contains(communityId) }
+        return snapshot.members.contains {
             $0.communityId == communityId && $0.userId == currentUserId && $0.isActive
         }
     }
 
     // 운영자 여부 확인
     func isOwner(_ communityId: UUID) -> Bool {
-        snapshot.members.contains {
+        if api != nil { return isJoined(communityId) && summaries[communityId]?.ownerId == currentUserId }
+        return snapshot.members.contains {
             $0.communityId == communityId && $0.userId == currentUserId && $0.isActive && $0.role == .owner
         }
     }
@@ -427,7 +698,7 @@ final class BoardGroupStore: ObservableObject {
     // 저장한 이미지 가져오기
     func imageData(_ reference: String?) -> Data? {
         guard let reference else { return nil }
-        return snapshot.local.images[reference]
+        return CommunityMedia.data(reference) ?? snapshot.local.images[reference]
     }
 
     // 게시글 정보 가져오기
@@ -503,7 +774,7 @@ final class BoardGroupStore: ObservableObject {
 
     // 게시글 좋아요 수
     func likeCount(_ postId: UUID) -> Int {
-        snapshot.local.likedPosts.filter { $0.targetId == postId }.count
+        postLikeCounts[postId] ?? snapshot.local.likedPosts.filter { $0.targetId == postId }.count
     }
 
     // 챌린지 미리보기 목록
@@ -528,6 +799,13 @@ final class BoardGroupStore: ObservableObject {
 extension BoardGroupStore {
     // 게시글 저장 또는 저장 해제
     func togglePostSaved(_ postId: UUID) async throws {
+        if let api, let post = post(postId) {
+            try await mutate {
+                try await api.setPostSelection(postId, bookmarked: true, selected: !isPostSaved(postId))
+                await refreshBoard(post.communityId)
+            }
+            return
+        }
         guard post(postId) != nil else { throw CommunityError.notFound }
         try await transaction { next in
             Self.toggle(LocalSelection(userId: currentUserId, targetId: postId), in: &next.local.savedPosts)
@@ -536,6 +814,13 @@ extension BoardGroupStore {
 
     // 좋아요 추가 또는 취소
     func togglePostLike(_ postId: UUID) async throws {
+        if let api, let post = post(postId) {
+            try await mutate {
+                try await api.setPostSelection(postId, bookmarked: false, selected: !isPostLiked(postId))
+                await refreshBoard(post.communityId)
+            }
+            return
+        }
         guard post(postId) != nil else { throw CommunityError.notFound }
         try await transaction { next in
             Self.toggle(LocalSelection(userId: currentUserId, targetId: postId), in: &next.local.likedPosts)
@@ -544,6 +829,13 @@ extension BoardGroupStore {
 
     // 챌린지 저장 해제
     func removeSavedChallenge(_ challengeId: UUID) async throws {
+        if let api, let card = snapshot.local.challengeCards.first(where: { $0.challengeId == challengeId }) {
+            try await mutate {
+                try await api.bookmarkChallenge(challengeId, selected: false)
+                await refreshChallenges(card.communityId)
+            }
+            return
+        }
         guard let card = snapshot.local.challengeCards.first(where: { $0.challengeId == challengeId }),
                 isJoined(card.communityId) else { throw CommunityError.membershipRequired }
         try await transaction { next in
@@ -554,7 +846,7 @@ extension BoardGroupStore {
     // 게시글 임시저장
     func saveDraft(
         draftId: UUID?, postId: UUID?, communityId: UUID,
-        title: String, content: String, imageData: Data?, existingImage: String?
+        title: String, content: String, imageData: Data?, existingImage: String?, notice: Bool = false
     ) async throws -> UUID {
         try validateWrite(communityId: communityId, postId: postId)
         if let draftId {
@@ -562,12 +854,22 @@ extension BoardGroupStore {
                 throw CommunityError.permissionDenied
             }
         }
+        if let api {
+            return try await mutate {
+                let saved = try await api.saveDraft(CommunityDraftRequest(
+                    communityId: communityId, draftId: draftId, postId: postId, title: title, content: content,
+                    imageUrl: CommunityMedia.reference(imageData, existing: existingImage), postType: notice ? .notice : .free
+                ))
+                await refreshBoard(communityId)
+                return saved.draftId
+            }
+        }
         let identifier = draftId ?? UUID()
         try await transaction { next in
             let reference = Self.attachImage(imageData, existing: existingImage, to: &next)
             let value = LocalPostDraft(
                 draftId: identifier, communityId: communityId, authorId: currentUserId, postId: postId,
-                title: title, content: content, imageUrl: reference, updatedAt: Date()
+                title: title, content: content, imageUrl: reference, updatedAt: Date(), isNotice: notice
             )
             next.local.drafts.removeAll { $0.draftId == identifier }
             next.local.drafts.append(value)
@@ -578,7 +880,7 @@ extension BoardGroupStore {
     // 게시글 등록 또는 수정
     func publishPost(
         postId: UUID?, draftId: UUID?, communityId: UUID,
-        title: String, content: String, imageData: Data?, existingImage: String?
+        title: String, content: String, imageData: Data?, existingImage: String?, notice: Bool = false
     ) async throws -> UUID {
         try validateWrite(communityId: communityId, postId: postId)
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -587,6 +889,23 @@ extension BoardGroupStore {
         if let draftId {
             guard let draft = draft(draftId), draft.communityId == communityId, draft.postId == postId else {
                 throw CommunityError.permissionDenied
+            }
+        }
+        if let api {
+            return try await mutate {
+                let input = CreatePostRequest(title: title, content: content, imageUrl: CommunityMedia.reference(imageData, existing: existingImage))
+                let id: UUID
+                if let draftId {
+                    id = try await api.publishDraft(draftId, input: input).post.postId
+                } else if let postId {
+                    id = try await api.editPost(postId, input: input).post.postId
+                } else if notice {
+                    id = try await api.createNotice(communityId: communityId, input: input).post.postId
+                } else {
+                    id = try await api.createPost(communityId: communityId, input: input).postId
+                }
+                await refreshBoard(communityId)
+                return id
             }
         }
         let identifier = postId ?? UUID()
@@ -624,6 +943,13 @@ extension BoardGroupStore {
     func deletePost(_ postId: UUID) async throws {
         guard let post = post(postId) else { throw CommunityError.notFound }
         try validateWrite(communityId: post.communityId, postId: postId)
+        if let api {
+            try await mutate {
+                try await api.deletePost(postId)
+                await refreshBoard(post.communityId)
+            }
+            return
+        }
         try await transaction { next in
             // 원문에 연결된 댓글, 저장, 좋아요 정보 정리
             let commentIds = Set(next.comments.filter { $0.postId == postId }.map(\.commentId))
@@ -639,6 +965,13 @@ extension BoardGroupStore {
 
     // 임시저장 글 삭제
     func deleteDraft(_ draftId: UUID) async throws {
+        if let api, let draft = draft(draftId) {
+            try await mutate {
+                try await api.deleteDraft(draftId)
+                await refreshBoard(draft.communityId)
+            }
+            return
+        }
         guard draft(draftId) != nil else { throw CommunityError.permissionDenied }
         try await transaction { next in next.local.drafts.removeAll { $0.draftId == draftId } }
     }
@@ -648,6 +981,13 @@ extension BoardGroupStore {
         guard post(postId) != nil else { throw CommunityError.membershipRequired }
         let content = content.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty else { throw CommunityError.emptyComment }
+        if let api, let post = post(postId) {
+            try await mutate {
+                try await api.addComment(postId: postId, content: content, replyingTo: replyingTo)
+                await refreshBoard(post.communityId)
+            }
+            return
+        }
         var link: LocalReplyLink?
         let identifier = UUID()
         if let replyingTo {
@@ -674,6 +1014,11 @@ extension BoardGroupStore {
         guard isJoined(communityId) else { throw CommunityError.membershipRequired }
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return }
+        if let api {
+            try await api.rememberSearch(query, communityId: communityId)
+            await refreshBoard(communityId)
+            return
+        }
         try await transaction { next in
             // 같은 검색어를 제거하고 최근 검색 순으로 정렬
             var entries = next.local.searches.filter {
@@ -690,6 +1035,10 @@ extension BoardGroupStore {
 
     // 신고 내용을 기기에 저장
     func report(targetId: UUID, type: ReportTarget, reason: String) async throws {
+        if let api {
+            try await api.report(targetId: targetId, type: type, reason: reason)
+            return
+        }
         switch type {
         case .post:
             guard post(targetId) != nil else { throw CommunityError.notFound }

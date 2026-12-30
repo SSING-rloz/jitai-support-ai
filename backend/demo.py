@@ -65,7 +65,10 @@ def main():
     from alembic import command
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--postgres", action="store_true")
+    database = parser.add_mutually_exclusive_group()
+    database.add_argument("--postgres", action="store_true")
+    database.add_argument("--sqlite", type=Path, help="시연에 사용할 SQLite 파일")
+    parser.add_argument("--port", type=int, default=8000)
     args = parser.parse_args()
     os.chdir(Path(__file__).resolve().parent)
     # PostgreSQL 사용 시 시연 전용 데이터베이스 확인
@@ -78,12 +81,13 @@ def main():
         os.environ["DATABASE_URL"] = url
     else:
         # 기본 설정은 프로젝트 폴더의 SQLite 파일 사용
-        os.environ["DATABASE_URL"] = "sqlite:///./rapport_demo.sqlite3"
+        path = args.sqlite or Path("rapport_demo.sqlite3")
+        os.environ["DATABASE_URL"] = "sqlite:///" + path.as_posix()
     # 누락된 테이블 생성 후 서버 시작
     command.upgrade(Config("alembic.ini"), "head")
     app = build_app()
-    print("Swagger: http://127.0.0.1:8000/docs  |  x-demo-user: A 또는 B")
-    uvicorn.run(app, host="127.0.0.1", port=8000)
+    print(f"Swagger: http://127.0.0.1:{args.port}/docs  |  x-demo-user: A 또는 B")
+    uvicorn.run(app, host="127.0.0.1", port=args.port)
 
 
 if __name__ == "__main__":

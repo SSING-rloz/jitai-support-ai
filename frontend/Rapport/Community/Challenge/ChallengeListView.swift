@@ -22,7 +22,8 @@ private enum ChallengeListTab: String, CaseIterable, Identifiable {
 // MARK: - 챌린지 목록 데이터
 
 private struct J18ChallengeItem: Identifiable {
-    var id: String { title }
+    var id: String { remoteId?.uuidString ?? title }
+    var remoteId: UUID? = nil
 
     let title: String
     let period: String
@@ -56,8 +57,11 @@ private enum ChallengeListDestination: Identifiable {
 struct ChallengeListView: View {
 
     let communityId: UUID
+    var api: CommunityAPIClient? = nil
     let onBack: () -> Void
 
+    @State private var remoteChallenges: [CommunityChallengeResponse] = []
+    @State private var loadError: String?
     @State private var selectedTab: ChallengeListTab = .ongoing
     @State private var finishedJoinedOnly = false
 
@@ -220,13 +224,28 @@ struct ChallengeListView: View {
     // 기존 피그마 챌린지 + 직접 생성한 챌린지
 
     private var allChallenges: [J18ChallengeItem] {
-        ongoing + upcoming + finished + createdItems
+        guard api != nil else { return ongoing + upcoming + finished + createdItems }
+        let today = CommunityDay.text(.now)
+        return remoteChallenges.map { item in
+            let tab: ChallengeListTab = item.endDate < today ? .finished : (item.startDate > today ? .upcoming : .ongoing)
+            return J18ChallengeItem(
+                remoteId: item.id, title: item.title,
+                period: "\(item.startDate) ~ \(item.endDate)", participantText: "\(item.participantCount)명 참여",
+                category: tab, introduction: item.description, method: item.verificationType
+            )
+        }
     }
 
 
     // MARK: - 선택한 탭에 따른 목록
 
     private var visibleChallenges: [J18ChallengeItem] {
+
+        if api != nil, selectedTab != .mine {
+            return allChallenges.filter {
+                $0.category == selectedTab && (!finishedJoinedOnly || selectedTab != .finished || participatedTitles.contains($0.title))
+            }
+        }
 
         switch selectedTab {
 
@@ -375,6 +394,10 @@ struct ChallengeListView: View {
 
         // 참여 상태 및 달성 현황 다시 불러오기
         .onAppear(perform: reloadParticipation)
+        .alert("챌린지", isPresented: Binding(
+            get: { loadError != nil }, set: { if !$0 { loadError = nil } }
+        )) { Button("확인", role: .cancel) {} } message: { Text(loadError ?? "") }
+
 
         // MARK: - J19 / J21 화면 이동
 
@@ -396,7 +419,8 @@ struct ChallengeListView: View {
                         destination = nil
                     },
                     customIntroduction: item.introduction,
-                    customMethod: item.method
+                    customMethod: item.method,
+                    api: api, challengeId: item.remoteId
                 )
 
             case .progress(let item):
@@ -408,7 +432,8 @@ struct ChallengeListView: View {
                     participantText: item.participantText,
                     onBack: {
                         destination = nil
-                    }
+                    },
+                    api: api, challengeId: item.remoteId
                 )
             }
         }
@@ -432,7 +457,8 @@ struct ChallengeListView: View {
                     reloadParticipation()
                     selectedTab = .mine
                     showCreate = false
-                }
+                },
+                api: api
             )
         }
     }
@@ -796,7 +822,31 @@ struct ChallengeListView: View {
 
     // MARK: - J20, J22 데이터 연결
 
+    private func reloadRemote() async {
+        guard let api else { return }
+        do {
+            let items = try await api.challenges(in: communityId)
+            try Task.checkCancellation()
+            remoteChallenges = items
+            activeTitles = Set(items.filter(\.isActive).map(\.title))
+            participatedTitles = Set(items.filter(\.hasParticipated).map(\.title))
+            var progress: [String: Int] = [:]
+            for item in items where item.isActive || item.hasParticipated {
+                progress[item.title] = try await api.challengeProgress(item.id).completedCount
+            }
+            achievedDays = progress
+        } catch is CancellationError {
+            return
+        } catch {
+            loadError = error.localizedDescription
+        }
+    }
+
     private func reloadParticipation() {
+        if api != nil {
+            Task { await reloadRemote() }
+            return
+        }
 
         createdChallenges = CreatedChallengeStore.load(
             communityId: communityId

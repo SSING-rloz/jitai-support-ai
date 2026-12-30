@@ -37,6 +37,7 @@ struct PostDetailView: View {
                 Spacer()
             }
         }
+        .task(id: postId) { await groupStore.refreshPost(postId) }
         .background(AppColors.background)
         .toolbar(.hidden, for: .navigationBar)
     }

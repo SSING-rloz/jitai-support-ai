@@ -284,11 +284,11 @@ struct GroupCreateView: View {
 
         Task {
             do {
-                // JSON 파일에 모임 저장
-                _ = try await boardStore.createCommunity(
+                // 모임 개설 후 서버가 발급한 ID 사용
+                let communityId = try await boardStore.createCommunity(
                     name: name,
                     description: groupDescription,
-                    imageData: imageData,
+                    imageData: try imageData.map { try PhotoProcessor.compress($0) },
                     interest: selectedInterest,
                     maxMembers: Int(maxMembersText),
                     rules: groupRules,
@@ -296,7 +296,7 @@ struct GroupCreateView: View {
                 )
 
                 // 저장 성공 후 J8 화면으로 이동
-                path.append(.created(name))
+                path.append(.created(communityId, name))
 
             } catch {
                 creationErrorMessage = error.localizedDescription

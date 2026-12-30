@@ -19,7 +19,7 @@ struct GroupSearchView: View {
 
     // 실제 저장소의 공개 모임 목록
     private var groups: [SearchGroup] {
-        boardStore.snapshot.communities
+        (boardStore.api == nil ? boardStore.snapshot.communities : boardStore.discoveredCommunities)
             .filter { community in
                 community.visibility == .public
             }
@@ -55,7 +55,7 @@ struct GroupSearchView: View {
                 group.category.localizedCaseInsensitiveContains(searchText)
 
 
-            return matchesCategory && matchesSearch
+            return matchesCategory && (boardStore.api != nil || matchesSearch)
         }
     }
 
@@ -166,6 +166,16 @@ struct GroupSearchView: View {
                 .padding(20)
             }
         }
+        .task {
+            if boardStore.api != nil && !boardStore.isReady { await boardStore.load() }
+        }
+        .task(id: searchText) {
+            do {
+                if !searchText.isEmpty { try await Task.sleep(for: .milliseconds(250)) }
+                await boardStore.searchCommunities(searchText)
+            } catch { }
+        }
+        .refreshable { await boardStore.searchCommunities(searchText) }
         .background(AppColors.background)
         .toolbar(.hidden, for: .navigationBar)
         .safeAreaInset(edge: .bottom, spacing: 0) {

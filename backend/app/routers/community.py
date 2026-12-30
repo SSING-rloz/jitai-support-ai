@@ -21,9 +21,10 @@ from app.schemas.community import (
     PostList,
 )
 from app.services import community as service
+from app.routers.community_activity import router as activity_router
 
 # 모임 및 게시판 공통 주소
-router = APIRouter(prefix="/api/v1/communities", tags=["J · 모임과 게시판"])
+groups = APIRouter(prefix="/api/v1/communities", tags=["J · 모임과 게시판"])
 # 각 요청에서 사용하는 세션과 현재 사용자
 Db = Annotated[Session, Depends(get_db)]
 UserId = Annotated[UUID, Depends(current_user_id)]
@@ -54,13 +55,13 @@ PostBody = Annotated[
 
 
 # J7 모임 개설
-@router.post("", status_code=201, summary="J7 모임 개설")
+@groups.post("", status_code=201, summary="J7 모임 개설")
 def create_community(data: GroupBody, db: Db, user_id: UserId) -> CommunityInfo:
     return service.create(db, user_id, data)
 
 
 # J3 이름 또는 관심사로 모임 찾기
-@router.get("", summary="J3 공개 모임 검색")
+@groups.get("", summary="J3 공개 모임 검색")
 def search_communities(
     db: Db, user_id: UserId, query: str | None = None
 ) -> CommunityList:
@@ -68,31 +69,31 @@ def search_communities(
 
 
 # J1 내 모임 목록
-@router.get("/me", summary="J1 내 모임 목록")
+@groups.get("/me", summary="J1 내 모임 목록")
 def my_communities(db: Db, user_id: UserId) -> CommunityList:
     return CommunityList(items=service.list_groups(db, user_id, mine=True))
 
 
 # J4 모임 소개 및 가입 상태
-@router.get("/{communityId}", summary="J4 모임 상세")
+@groups.get("/{communityId}", summary="J4 모임 상세")
 def read_community(group_id: GroupId, db: Db, user_id: UserId) -> CommunityInfo:
     return service.detail(db, user_id, group_id)
 
 
 # J4 공개 모임 즉시 가입
-@router.post("/{communityId}/join", summary="J4 공개 모임 즉시 가입")
+@groups.post("/{communityId}/join", summary="J4 공개 모임 즉시 가입")
 def join_community(group_id: GroupId, db: Db, user_id: UserId) -> JoinResult:
     return service.join(db, user_id, group_id)
 
 
 # J12 자유게시판 글 등록
-@router.post("/{communityId}/posts", status_code=201, summary="J12 자유 글 작성")
+@groups.post("/{communityId}/posts", status_code=201, summary="J12 자유 글 작성")
 def create_post(group_id: GroupId, data: PostBody, db: Db, user_id: UserId) -> PostInfo:
     return service.publish(db, user_id, group_id, data)
 
 
 # J9, J10 전체, 자유 및 공지 게시글 목록
-@router.get("/{communityId}/posts", summary="J9·J10 게시글 목록")
+@groups.get("/{communityId}/posts", summary="J9·J10 게시글 목록")
 def list_posts(
     group_id: GroupId,
     db: Db,
@@ -102,3 +103,8 @@ def list_posts(
     sort: Literal["latest", "oldest"] = "latest",
 ) -> PostList:
     return service.list_posts(db, user_id, group_id, category, page, sort)
+
+
+router = APIRouter()
+router.include_router(groups)
+router.include_router(activity_router)

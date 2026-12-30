@@ -191,6 +191,7 @@ struct LocalPostDraft: Identifiable, Codable, Sendable {
     var content: String
     var imageUrl: String?
     var updatedAt: Date
+    var isNotice: Bool? = nil
 }
 
 // 원댓글과 답글 대상 연결

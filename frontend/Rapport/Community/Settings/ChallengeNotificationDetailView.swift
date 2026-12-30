@@ -14,6 +14,7 @@ struct ChallengeNotificationDetailView: View {
 
     @EnvironmentObject private var boardStore: BoardGroupStore
 
+    @State private var isSaving = false
     let communityId: UUID
     let onBack: () -> Void
 
@@ -177,7 +178,7 @@ struct ChallengeNotificationDetailView: View {
             // MARK: - 저장 버튼
 
             PrimaryButton(title: "저장하기") {
-                saveSettings()
+                Task { await saveSettings() }
             }
             .padding(.horizontal, 24)
             .padding(.top, 12)
@@ -187,9 +188,7 @@ struct ChallengeNotificationDetailView: View {
 
         // MARK: - 저장된 설정 불러오기
 
-        .onAppear {
-            loadSettings()
-        }
+        .task { await loadSettings() }
 
         // MARK: - 시간 선택 시트
 
@@ -322,12 +321,16 @@ struct ChallengeNotificationDetailView: View {
 
     // MARK: - 기존 설정 불러오기
 
-    private func loadSettings() {
-
-        settings = ChallengeReminderSettingsStore.load(
-            communityId: communityId,
-            userId: boardStore.currentUserId
-        )
+    private func loadSettings() async {
+        do {
+            settings = try await ChallengeReminderSettingsStore.fetch(
+                api: boardStore.api, communityId: communityId, userId: boardStore.currentUserId
+            )
+        } catch is CancellationError {
+            return
+        } catch {
+            boardStore.errorMessage = error.localizedDescription
+        }
     }
 
     // MARK: - 시간 선택기 준비
@@ -346,12 +349,15 @@ struct ChallengeNotificationDetailView: View {
 
     // MARK: - 설정 저장
 
-    private func saveSettings() {
+    private func saveSettings() async {
+        guard !isSaving else { return }
+        isSaving = true
+        defer { isSaving = false }
 
         do {
 
-            try ChallengeReminderSettingsStore.save(
-                settings,
+            try await ChallengeReminderSettingsStore.update(
+                settings, api: boardStore.api,
                 communityId: communityId,
                 userId: boardStore.currentUserId
             )

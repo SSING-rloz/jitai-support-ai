@@ -18,7 +18,9 @@ struct BoardEntryView: View {
     // 게시판 상태 관리
     @State private var boardSection: BoardSection = .all
     @State private var path: [BoardRoute] = []
-    @State private var noticeMessage: String?
+    @State private var selectedChallenge: LocalChallengeCard?
+    @State private var showEvents = false
+    @State private var loadedBoard = false
 
     // J18 챌린지 목록 표시 여부
     @State private var showChallengeList = false
@@ -33,7 +35,7 @@ struct BoardEntryView: View {
 
             Group {
 
-                if boardStore.isReady {
+                if loadedBoard && boardStore.isJoined(communityId) {
 
                     BoardHomeView(
                         communityId: communityId,
@@ -41,8 +43,9 @@ struct BoardEntryView: View {
                         onNavigate: navigate,
                         onExternalNavigate: handleExternalNavigation
                     )
+                    .refreshable { await loadBoard() }
 
-                } else if boardStore.isLoading {
+                } else if !loadedBoard {
 
                     ProgressView("게시판 불러오는 중...")
 
@@ -57,7 +60,7 @@ struct BoardEntryView: View {
 
                         Button("다시 불러오기") {
                             Task {
-                                await boardStore.load()
+                                await loadBoard()
                             }
                         }
                     }
@@ -70,6 +73,10 @@ struct BoardEntryView: View {
 
                 HStack {
 
+                    if boardStore.isJoined(communityId) {
+                        Button { showEvents = true } label: { Label("일정", systemImage: "calendar") }
+                            .padding(.leading, 20)
+                    }
                     Spacer()
 
                     Button("닫기") {
@@ -94,7 +101,7 @@ struct BoardEntryView: View {
         .environmentObject(boardStore)
 
         .task {
-            await boardStore.load()
+            await loadBoard()
         }
 
         // MARK: - 기존 안내 알림
@@ -103,33 +110,34 @@ struct BoardEntryView: View {
             "안내",
             isPresented: Binding(
                 get: {
-                    noticeMessage != nil
+                    boardStore.errorMessage != nil && loadedBoard && boardStore.isJoined(communityId)
                 },
                 set: { newValue in
                     if !newValue {
-                        noticeMessage = nil
+                        boardStore.errorMessage = nil
                     }
                 }
             )
         ) {
 
             Button("확인", role: .cancel) {
-                noticeMessage = nil
+                boardStore.errorMessage = nil
             }
 
         } message: {
 
-            Text(noticeMessage ?? "")
+            Text(boardStore.errorMessage ?? "")
         }
 
         // MARK: - J18 챌린지 목록 연결
 
         .fullScreenCover(
-            isPresented: $showChallengeList
+            isPresented: $showChallengeList, onDismiss: { Task { await boardStore.refreshChallenges(communityId) } }
         ) {
 
             ChallengeListView(
                 communityId: communityId,
+                api: boardStore.api,
                 onBack: {
                     showChallengeList = false
                 }
@@ -138,7 +146,7 @@ struct BoardEntryView: View {
         // MARK: - J27 모임 정보 화면 연결
 
         .fullScreenCover(
-            isPresented: $showGroupInfo
+            isPresented: $showGroupInfo, onDismiss: { if !boardStore.isJoined(communityId) { dismiss() } }
         ) {
 
             GroupInfoView(
@@ -149,6 +157,24 @@ struct BoardEntryView: View {
             )
             .environmentObject(boardStore)
         }
+        .fullScreenCover(isPresented: $showEvents) {
+            CommunityEventsView(communityId: communityId, onBack: { showEvents = false })
+        }
+        .fullScreenCover(item: $selectedChallenge, onDismiss: { Task { await boardStore.refreshChallenges(communityId) } }) { card in
+            ChallengeDetailView(
+                communityId: communityId, title: card.title, period: card.period, participantText: card.participantText,
+                onBack: { selectedChallenge = nil }, api: boardStore.api, challengeId: card.challengeId
+            )
+        }
+    }
+
+    private func loadBoard() async {
+        if boardStore.api != nil {
+            await boardStore.refreshBoard(communityId)
+        } else {
+            await boardStore.load()
+        }
+        loadedBoard = true
     }
 
     // MARK: - 기존 게시판 화면 이동
@@ -271,9 +297,8 @@ struct BoardEntryView: View {
         case .challengeBoard:
             showChallengeList = true
 
-        // 추후 J19 챌린지 상세 연결
-        case .challengeDetail:
-            noticeMessage = "챌린지 상세 화면은 다음 단계에서 연결할 예정이에요."
+        case .challengeDetail(let challengeId):
+            selectedChallenge = boardStore.challengeCards(in: communityId).first { $0.challengeId == challengeId }
         }
     }
 }

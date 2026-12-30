@@ -18,7 +18,7 @@ struct GroupIntroView: View {
 
     // 가입 완료 알림창 표시 여부
     @State private var showJoinAlert = false
-    @State private var joinSucceeded = false
+    @State private var joinedCommunity: Community?
     @State private var alertMessage = ""
     @State private var isJoining = false
 
@@ -31,19 +31,8 @@ struct GroupIntroView: View {
     }
 
 
-    // 실제 활성 멤버 수
-    private var memberCount: Int {
-        guard let community = currentCommunity else {
-            return 0
-        }
+    private var memberCount: Int { boardStore.memberCount(communityId) }
 
-        return boardStore.snapshot.members.filter {
-            $0.communityId == community.communityId
-            && $0.isActive
-        }.count
-    }
-
-    
     var body: some View {
         VStack(spacing: 0) {
 
@@ -76,6 +65,12 @@ struct GroupIntroView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(AppColors.textSecondary)
 
+                    if let image = currentCommunity?.image, let data = boardStore.imageData(image),
+                       let preview = UIImage(data: data) {
+                        Image(uiImage: preview).resizable().scaledToFill()
+                            .frame(height: 150).frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
                     // 모임 정보
                     VStack(alignment: .leading, spacing: 8) {
                         
@@ -177,16 +172,11 @@ struct GroupIntroView: View {
                                         communityId: community.communityId
                                     )
 
-                                    joinSucceeded = true
-                                    alertMessage = "\(community.name) 모임에 가입했어요!"
-
-
+                                    joinedCommunity = community
                                 } catch {
-                                    joinSucceeded = false
                                     alertMessage = error.localizedDescription
+                                    showJoinAlert = true
                                 }
-
-                                showJoinAlert = true
                             }
                         }
                         .disabled(
@@ -202,14 +192,24 @@ struct GroupIntroView: View {
                 .padding(20)
             }
         }
+        .task { await boardStore.refreshCommunityDetail(communityId) }
         .background(AppColors.background)
         .toolbar(.hidden, for: .navigationBar)
-        .alert("모임 가입", isPresented: $showJoinAlert) {
-            Button("확인") {
-                if joinSucceeded {
-                    dismiss()
-                }
+        .sheet(item: $joinedCommunity, onDismiss: { dismiss() }) { community in
+            VStack(alignment: .leading, spacing: 18) {
+                CommunityHeader(title: "모임 가입", onBack: { joinedCommunity = nil })
+                Label("모임에 가입했어요", systemImage: "checkmark.circle.fill")
+                    .font(.title2.bold())
+                Text(community.name).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16).background(AppColors.surface, in: RoundedRectangle(cornerRadius: 14))
+                PrimaryButton(title: "모임 찾기로 돌아가기") { joinedCommunity = nil }
+                Spacer()
             }
+            .padding(20)
+            .background(AppColors.background)
+        }
+        .alert("모임 가입", isPresented: $showJoinAlert) {
+            Button("확인", role: .cancel) {}
         } message: {
             Text(alertMessage)
         }

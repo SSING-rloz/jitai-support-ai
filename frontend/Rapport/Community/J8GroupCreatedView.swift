@@ -9,6 +9,9 @@ import SwiftUI
 
 struct GroupCreatedView: View {
 
+    @State private var showBoard = false
+
+    let communityId: UUID
     let groupName: String
 
     @Binding var path: [CommunityRoute]
@@ -43,33 +46,71 @@ struct GroupCreatedView: View {
             PrimaryButton(title: "내 모임으로 돌아가기") {
                 path.removeAll()
             }
-            ShareLink(
-                item: "\(groupName) 모임에 초대할게! Rapport에서 함께 활동해 보자 💛"
-            ) {
-                HStack(spacing: 8) {
-                    Image(systemName: "square.and.arrow.up")
-
-                    Text("친구 초대하기")
-                }
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(AppColors.textPrimary)
-                .frame(maxWidth: .infinity)
-                .frame(height: 52)
-                .background(AppColors.primary)
-                .clipShape(RoundedRectangle(cornerRadius: 14))
-            }
-            .buttonStyle(.plain)
+            CommunityInviteButton(communityId: communityId)
+            Button("게시판으로 이동") { showBoard = true }
         }
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(AppColors.background)
         .toolbar(.hidden, for: .navigationBar)
+        .sheet(isPresented: $showBoard) { BoardEntryView(communityId: communityId) }
+    }
+}
+
+struct CommunityInviteButton: View {
+    @EnvironmentObject private var boardStore: BoardGroupStore
+    let communityId: UUID
+
+    @State private var invitationLink: URL?
+    @State private var isSending = false
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let invitationLink {
+                ShareLink(item: invitationLink) { shareLabel("초대 링크 공유하기") }
+            } else {
+                Button(action: prepareInvitation) {
+                    shareLabel(isSending ? "초대 보내는 중…" : "친구 초대하기")
+                }
+                .disabled(isSending)
+            }
+        }
+        .buttonStyle(.plain)
+        .alert("모임 초대", isPresented: Binding(
+            get: { error != nil }, set: { if !$0 { error = nil } }
+        )) { Button("확인", role: .cancel) {} } message: { Text(error ?? "") }
+    }
+
+    private func shareLabel(_ title: String) -> some View {
+        Label(title, systemImage: "square.and.arrow.up")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(AppColors.textPrimary)
+            .frame(maxWidth: .infinity)
+            .frame(height: 52)
+            .background(AppColors.primary)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func prepareInvitation() {
+        guard let api = boardStore.api, let user = boardStore.demoUser else { return }
+        isSending = true
+        Task {
+            defer { isSending = false }
+            do {
+                let invitation = try await api.invite(communityId: communityId, userId: user.other.id)
+                invitationLink = URL(string: "rapport-community://invitation/\(invitation.id)")
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 }
 
 #Preview {
     GroupCreatedView(
+        communityId: CommunitySample.communityId,
         groupName: "오늘도 함께 걷기",
         path: .constant([])
-    )
+    ).environmentObject(BoardGroupStore.preview())
 }

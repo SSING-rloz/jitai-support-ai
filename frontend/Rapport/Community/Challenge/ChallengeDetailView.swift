@@ -21,6 +21,11 @@ struct ChallengeDetailView: View {
     // J26에서 생성한 챌린지의 내용
     var customIntroduction: String? = nil
     var customMethod: String? = nil
+    var api: CommunityAPIClient? = nil
+    var challengeId: UUID? = nil
+
+    @State private var remote: CommunityChallengeResponse?
+    @State private var isUpdating = false
 
     @State private var isJoined = false
     @State private var showJoinConfirmation = false
@@ -32,6 +37,7 @@ struct ChallengeDetailView: View {
 
     // 챌린지별 시연용 소개
     private var introduction: String {
+        if let remote { return remote.description }
         if let customIntroduction,
            !customIntroduction.isEmpty {
             return customIntroduction
@@ -63,6 +69,10 @@ struct ChallengeDetailView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
 
+                    if let data = CommunityMedia.data(remote?.imageUrl), let image = UIImage(data: data) {
+                        Image(uiImage: image).resizable().scaledToFill().frame(height: 150)
+                            .frame(maxWidth: .infinity).clipShape(RoundedRectangle(cornerRadius: 20))
+                    }
                     challengeBanner
 
                     VStack(alignment: .leading, spacing: 12) {
@@ -81,23 +91,11 @@ struct ChallengeDetailView: View {
                             .foregroundStyle(AppColors.textPrimary)
                             .padding(.top, 10)
 
-                        processStep(
-                            number: 1,
-                            title: "챌린지 참여 신청",
-                            description: "참여하기 버튼으로 시작해요."
-                        )
-
-                        processStep(
-                            number: 2,
-                            title: "하루 목표 실천",
-                            description: "작은 실천을 기록해요."
-                        )
-
-                        processStep(
-                            number: 3,
-                            title: "인증하기",
-                            description: "사진 또는 짧은 글로 인증해요."
-                        )
+                        if let method = remote?.verificationType ?? customMethod, !method.isEmpty {
+                            Text(method).font(.system(size: 14))
+                        } else {
+                            processStep(number: 1, title: "인증하기", description: "사진 또는 짧은 글로 인증해요.")
+                        }
                     }
 
                     // MARK: - J20 참여 버튼 연결
@@ -119,6 +117,8 @@ struct ChallengeDetailView: View {
                             }
                         }
                     }
+                    .disabled(isUpdating || (api != nil && remote == nil)
+                        || (!isJoined && remote.map { $0.endDate < CommunityDay.text(.now) } == true))
                     .padding(.top, 8)
                 }
                 .padding(.horizontal, 20)
@@ -129,12 +129,7 @@ struct ChallengeDetailView: View {
         .background(AppColors.background)
 
         // MARK: - 참여 여부 불러오기
-        .onAppear {
-            isJoined = ChallengeParticipationStore.isJoined(
-                communityId: communityId,
-                title: title
-            )
-        }
+        .task { await load() }
 
         // MARK: - J20 참여 확인 팝업
         .overlay {
@@ -170,14 +165,7 @@ struct ChallengeDetailView: View {
 
         .fullScreenCover(
             isPresented: $showProgress,
-            onDismiss: {
-
-                // 참여 중단 후 돌아왔을 때 상태 새로 확인
-                isJoined = ChallengeParticipationStore.isJoined(
-                    communityId: communityId,
-                    title: title
-                )
-            }
+            onDismiss: { Task { await load() } }
         ) {
 
             ChallengeProgressView(
@@ -187,37 +175,61 @@ struct ChallengeDetailView: View {
                 participantText: participantText,
                 onBack: {
                     showProgress = false
-                }
+                },
+                api: api, challengeId: challengeId
             )
         }
     }
 
     // MARK: - J20 참여 확정
 
-    private func confirmJoin() {
-
-        // 중복 참여 방지
-        guard !isJoined else {
-            showJoinConfirmation = false
-            return
+    private func load() async {
+        if let api, let challengeId {
+            do {
+                let value = try await api.challenge(challengeId)
+                remote = value
+                isJoined = value.isActive
+            } catch is CancellationError {
+                return
+            } catch {
+                showMessage(error.localizedDescription)
+            }
+        } else {
+            isJoined = ChallengeParticipationStore.isJoined(communityId: communityId, title: title)
         }
+    }
 
-        // 기기에 참여 정보 저장
-        ChallengeParticipationStore.join(
-            communityId: communityId,
-            title: title
-        )
-
-        // 버튼 상태 변경
-        isJoined = true
-
-        // 팝업 닫기
+    private func confirmJoin() {
+        guard !isJoined, !isUpdating else { return }
+        isUpdating = true
         showJoinConfirmation = false
+        Task {
+            defer { isUpdating = false }
+            do {
+                if let api, let challengeId {
+                    try await api.joinChallenge(challengeId)
+                    await load()
+                } else {
+                    ChallengeParticipationStore.join(communityId: communityId, title: title)
+                    isJoined = true
+                }
+                showMessage("챌린지 참여 신청이 완료됐어요!")
+            } catch {
+                showMessage(error.localizedDescription)
+            }
+        }
+    }
 
-        // 완료 안내
-        showMessage(
-            "챌린지 참여 신청이 완료됐어요! 다음 J25 구현 단계에서 내 챌린지 목록에도 연결할게요."
-        )
+    private func changeBookmark() {
+        guard let api, let remote, !isUpdating else { return }
+        isUpdating = true
+        Task {
+            defer { isUpdating = false }
+            do {
+                try await api.bookmarkChallenge(remote.id, selected: !remote.bookmarked)
+                await load()
+            } catch { showMessage(error.localizedDescription) }
+        }
     }
 
     // MARK: - 상단 헤더
@@ -253,14 +265,10 @@ struct ChallengeDetailView: View {
 
                 Spacer()
 
-                Button {
-
-                    showMessage(
-                        "챌린지 추가 메뉴는 추후 연결할 예정이에요."
-                    )
-
+                Menu {
+                    Button(remote?.bookmarked == true ? "저장 취소" : "저장하기") { changeBookmark() }
+                        .disabled(remote == nil || isUpdating)
                 } label: {
-
                     Image(systemName: "ellipsis")
                         .font(.system(size: 20))
                         .frame(
@@ -303,7 +311,7 @@ struct ChallengeDetailView: View {
                     AppColors.textSecondary
                 )
 
-            Text(participantText)
+            Text(remote.map { "\($0.participantCount)명 참여" } ?? participantText)
                 .font(.system(
                     size: 12,
                     weight: .semibold
