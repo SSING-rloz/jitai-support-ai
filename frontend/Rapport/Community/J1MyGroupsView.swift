@@ -121,8 +121,8 @@ struct MyGroupsView: View {
                     // 실제 저장된 모임 목록
                     ForEach(savedCommunities) { community in
                         Button {
-                            selectedCommunityId = community.communityId
-                            showBoard = true
+                            selectedCommunity = community
+
                         } label: {
                             GroupCard(
                                 title: community.name,
