@@ -74,18 +74,6 @@ struct ChatView: View {
         ConversationMessage(
             text: "안녕,\n오늘 하루는 어땠어?",
             isFromUser: false
-        ),
-        ConversationMessage(
-            text: "오늘 팀플 때문에 너무 짜증 났어.",
-            isFromUser: true
-        ),
-        ConversationMessage(
-            text: """
-            혼자 책임지고 있다는 느낌이 들어서
-            더 답답했을 것 같아.
-            오늘 네가 맡게 된 일이 많았어?
-            """,
-            isFromUser: false
         )
     ]
 

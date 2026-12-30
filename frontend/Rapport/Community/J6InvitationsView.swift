@@ -16,18 +16,24 @@ struct InvitationsView: View {
 
     // 예시 초대 데이터
     @State private var invitations: [GroupInvitation] = [
-        GroupInvitation(
-            groupName: "주말 독서 모임",
-            description: "함께 책을 읽고 생각을 나누는 모임이에요.",
-            sender: "민지",
-            category: "독서"
-        ),
-        GroupInvitation(
-            groupName: "오늘의 작은 행복",
-            description: "매일 행복했던 순간을 함께 공유해요.",
-            sender: "서연",
-            category: "일상"
-        )
+            GroupInvitation(
+                groupName: "퇴근길 산책 친구들",
+                description: "하루 20분 함께 걸으며 건강한 습관을 만들어요.",
+                sender: "서연",
+                category: "운동"
+            ),
+            GroupInvitation(
+                groupName: "주말 힐링 북클럽",
+                description: "좋은 책을 읽고 서로의 생각을 나눠요.",
+                sender: "민지",
+                category: "독서"
+            ),
+            GroupInvitation(
+                groupName: "작은 습관 만들기",
+                description: "작은 목표부터 함께 실천하고 서로 응원해요.",
+                sender: "수빈",
+                category: "자기계발"
+            )
     ]
 
     @State private var alertTitle = ""

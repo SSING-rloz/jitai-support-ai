@@ -11,8 +11,7 @@ import SwiftUI
 struct MyGroupsView: View {
     @Binding var selectedTab: AppTab
     @EnvironmentObject private var boardStore: BoardGroupStore
-    @State private var showBoard = false
-    @State private var selectedCommunityId: UUID?
+    @State private var selectedCommunity: Community?
     
     
 
@@ -100,8 +99,8 @@ struct MyGroupsView: View {
                     // 실제 저장된 모임 목록
                     ForEach(savedCommunities) { community in
                         Button {
-                            selectedCommunityId = community.communityId
-                            showBoard = true
+                            selectedCommunity = community
+
                         } label: {
                             GroupCard(
                                 title: community.name,
@@ -143,10 +142,14 @@ struct MyGroupsView: View {
         .safeAreaInset(edge: .bottom, spacing: 0){
             BottomNavigationBar(selectedTab: $selectedTab)
         }
-        .sheet(isPresented: $showBoard) {
-            if let selectedCommunityId {
-                BoardEntryView(communityId: selectedCommunityId)
-            }        }
+
+        .sheet(item: $selectedCommunity) { community in
+            BoardEntryView(
+                communityId: community.communityId
+            )
+            .environmentObject(boardStore)
+        }
+        
     }
 }
 
@@ -205,7 +208,7 @@ private struct ChallengeProgressCard: View {
                     .clipShape(Capsule())
             }
 
-            Text("아침을 여는 사람들 · 5/7일 달성")
+            Text("하루 한 걸음 · 5/7일 달성")
                 .font(.system(size: 12))
                 .foregroundStyle(AppColors.textSecondary)
 
