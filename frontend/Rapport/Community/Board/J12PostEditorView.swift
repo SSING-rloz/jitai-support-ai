@@ -14,6 +14,7 @@ struct PostEditorView: View {
     let onSaved: () -> Void
     // 입력 데이터
     @State private var title = ""
+    @State private var isNotice = false
     @State private var content = ""
     @State private var imageData: Data?
     @State private var existingImage: String?
@@ -49,6 +50,9 @@ struct PostEditorView: View {
                     TextField("제목을 입력하세요", text: $title)
                         .font(.system(size: 18)).padding(16).frame(height: 54)
                         .background(AppColors.surface).clipShape(RoundedRectangle(cornerRadius: 14))
+                    if case .new = source, groupStore.isOwner(communityId), groupStore.api != nil {
+                        Toggle("공지로 등록", isOn: $isNotice).tint(AppColors.primary)
+                    }
                     // 본문 입력창
                     ZStack(alignment: .topLeading) {
                         if content.isEmpty {
@@ -116,6 +120,7 @@ struct PostEditorView: View {
                 return
             }
             draftId = draft.draftId
+            isNotice = draft.isNotice == true
             postId = draft.postId
             title = draft.title
             content = draft.content
@@ -135,12 +140,12 @@ struct PostEditorView: View {
                 if publish {
                     _ = try await groupStore.publishPost(
                         postId: postId, draftId: draftId, communityId: communityId,
-                        title: title, content: content, imageData: imageData, existingImage: existingImage
+                        title: title, content: content, imageData: imageData, existingImage: existingImage, notice: isNotice
                     )
                 } else {
                     draftId = try await groupStore.saveDraft(
                         draftId: draftId, postId: postId, communityId: communityId,
-                        title: title, content: content, imageData: imageData, existingImage: existingImage
+                        title: title, content: content, imageData: imageData, existingImage: existingImage, notice: isNotice
                     )
                 }
                 onSaved()

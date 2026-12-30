@@ -14,6 +14,7 @@ struct GroupInfoView: View {
 
     @EnvironmentObject private var boardStore: BoardGroupStore
 
+    @State private var confirmLeave = false
     let communityId: UUID
     let onBack: () -> Void
 
@@ -183,13 +184,15 @@ struct GroupInfoView: View {
                     }
                     .padding(.top, 20)
 
+                    if boardStore.isOwner(communityId), boardStore.api != nil {
+                        CommunityInviteButton(communityId: communityId)
+                    }
+
                     // MARK: - 모임 탈퇴
 
                     Button {
 
-                        showMessage(
-                            "모임 탈퇴 기능은 아직 연결되지 않았어요. 현재 모임 데이터는 변경되지 않았습니다."
-                        )
+                        confirmLeave = true
 
                     } label: {
 
@@ -211,6 +214,7 @@ struct GroupInfoView: View {
                             )
                     }
                     .buttonStyle(.plain)
+                    .disabled(boardStore.isOwner(communityId))
                     .padding(.top, 48)
                 }
                 .padding(.horizontal, 24)
@@ -304,14 +308,7 @@ struct GroupInfoView: View {
 
         .fullScreenCover(
             isPresented: $showChallengeNotification,
-            onDismiss: {
-
-                // J31에서 변경한 알림 설정 반영
-                reminderSettings = ChallengeReminderSettingsStore.load(
-                    communityId: communityId,
-                    userId: boardStore.currentUserId
-                )
-            }
+            onDismiss: { Task { await refreshReminder() } }
         ) {
 
             ChallengeNotificationView(
@@ -323,14 +320,29 @@ struct GroupInfoView: View {
             .environmentObject(boardStore)
         }
 
-        // J30/J31에서 저장한 설정을 다시 불러오기
-        .onAppear {
-
-            reminderSettings = ChallengeReminderSettingsStore.load(
-                communityId: communityId,
-                userId: boardStore.currentUserId
-            )
+        .task { await refreshReminder() }
+        .confirmationDialog("모임에서 탈퇴할까요?", isPresented: $confirmLeave, titleVisibility: .visible) {
+            Button("탈퇴하기", role: .destructive) {
+                Task {
+                    do {
+                        try await boardStore.leaveCommunity(communityId)
+                        ChallengeReminderSettingsStore.cancel(communityId: communityId, userId: boardStore.currentUserId)
+                        onBack()
+                    } catch { showMessage(error.localizedDescription) }
+                }
+            }
+            Button("취소", role: .cancel) {}
         }
+    }
+
+    private func refreshReminder() async {
+        do {
+            reminderSettings = try await ChallengeReminderSettingsStore.fetch(
+                api: boardStore.api, communityId: communityId, userId: boardStore.currentUserId
+            )
+        } catch is CancellationError {
+            return
+        } catch { showMessage(error.localizedDescription) }
     }
 
     // MARK: - 모임 배너

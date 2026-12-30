@@ -11,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Community, CommunityMember, CommunityPost, User
+from app.models.community import as_utc
 from app.repositories import community as repo
 from app.schemas.community import (
     CommunityInfo,
@@ -75,6 +76,14 @@ def join(db: Session, user_id: UUID, group_id: UUID):
     group = repo.lock_group(db, group_id)
     if group is None or group.visibility != "public":
         raise HTTPException(404, "가입 가능한 공개 모임을 찾을 수 없습니다.")
+    result = enroll(db, group, user_id)
+    db.commit()
+    return result
+
+
+# 공개 가입과 초대 수락에서 공통으로 사용하는 가입 처리
+def enroll(db: Session, group: Community, user_id: UUID):
+    group_id = group.community_id
     # 기존 가입 정보 확인
     member = repo.find_member(db, group_id, user_id)
     if member and member.is_active:
@@ -93,7 +102,6 @@ def join(db: Session, user_id: UUID, group_id: UUID):
         member.joined_at = datetime.now(timezone.utc)
         member.role = "member"
     result = JoinResult(community_id=group_id, member_id=member.member_id)
-    db.commit()
     return result
 
 
@@ -101,14 +109,6 @@ def join(db: Session, user_id: UUID, group_id: UUID):
 def require_member(db: Session, user_id: UUID, group_id: UUID):
     if not detail(db, user_id, group_id).is_joined:
         raise HTTPException(403, "모임 가입 후 이용할 수 있습니다.")
-
-
-# 저장 방식에 따른 게시글 시각 차이 보정
-def as_utc(value: datetime):
-    # SQLite에서 조회한 시각에 누락된 UTC 정보 추가
-    if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
 
 
 # 게시글에 작성자 닉네임 연결

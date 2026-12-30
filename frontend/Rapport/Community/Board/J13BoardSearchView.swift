@@ -48,7 +48,7 @@ struct BoardSearchView: View {
                         // 최근 검색어
                         keywordSection("최근 검색어", words: groupStore.recentSearches(in: communityId))
                         // 인기 검색어
-                        keywordSection("인기 검색어", words: groupStore.snapshot.local.popularSearches)
+                        keywordSection("인기 검색어", words: groupStore.popularSearches(communityId))
                     }
                     .padding(.horizontal, 28).padding(.top, 24)
                 }

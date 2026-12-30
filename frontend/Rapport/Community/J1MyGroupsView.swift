@@ -11,7 +11,10 @@ import SwiftUI
 struct MyGroupsView: View {
     @Binding var selectedTab: AppTab
     @EnvironmentObject private var boardStore: BoardGroupStore
-    @State private var selectedCommunity: Community?
+    @State private var activeChallenges: [ActiveChallenge] = []
+    @State private var selectedChallenge: ActiveChallenge?
+    @State private var showBoard = false
+    @State private var selectedCommunityId: UUID?
     
     
 
@@ -22,13 +25,32 @@ struct MyGroupsView: View {
     }
 
 
-    private func memberCount(for communityId: UUID) -> Int {
-        boardStore.snapshot.members.filter {
-            $0.communityId == communityId && $0.isActive
-        }.count
+    private struct ActiveChallenge: Identifiable {
+        let challenge: CommunityChallengeResponse
+        let groupName: String
+        let progress: CommunityChallengeProgress
+        var id: UUID { challenge.id }
     }
 
-
+    private func reload() async {
+        await boardStore.load()
+        guard let api = boardStore.api else { return }
+        do {
+            var next: [ActiveChallenge] = []
+            for group in savedCommunities {
+                for challenge in try await api.challenges(in: group.id, activeMineOnly: true) {
+                    let progress = try await api.challengeProgress(challenge.id)
+                    next.append(ActiveChallenge(challenge: challenge, groupName: group.name, progress: progress))
+                }
+            }
+            try Task.checkCancellation()
+            activeChallenges = next
+        } catch is CancellationError {
+            return
+        } catch {
+            boardStore.errorMessage = error.localizedDescription
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -105,7 +127,7 @@ struct MyGroupsView: View {
                             GroupCard(
                                 title: community.name,
                                 description: community.description,
-                                members: "멤버 \(memberCount(for: community.communityId))명"
+                                members: "멤버 \(boardStore.memberCount(community.communityId))명"
                             )
                         }
                         .buttonStyle(.plain)
@@ -119,7 +141,16 @@ struct MyGroupsView: View {
                         .font(.system(size: 18, weight: .bold))
                         .padding(.top, 8)
 
-                    ChallengeProgressCard()
+                    if activeChallenges.isEmpty {
+                        Text("참여 중인 챌린지가 없어요.").foregroundStyle(AppColors.textSecondary)
+                    }
+                    ForEach(activeChallenges) { item in
+                        Button { selectedChallenge = item } label: {
+                            ChallengeProgressCard(title: item.challenge.title, groupName: item.groupName,
+                                                  progress: item.progress)
+                        }
+                        .buttonStyle(.plain)
+                    }
 
                     // 모임 찾기 버튼
                     
@@ -139,17 +170,27 @@ struct MyGroupsView: View {
             }
         }
         .background(AppColors.background)
+        .task { await reload() }
+        .refreshable { await reload() }
+        .alert("커뮤니티", isPresented: Binding(
+            get: { boardStore.errorMessage != nil && !showBoard },
+            set: { if !$0 { boardStore.errorMessage = nil } }
+        )) { Button("확인", role: .cancel) {} } message: { Text(boardStore.errorMessage ?? "") }
+        .fullScreenCover(item: $selectedChallenge, onDismiss: { Task { await reload() } }) { item in
+            ChallengeProgressView(
+                communityId: item.challenge.communityId, title: item.challenge.title,
+                period: "\(item.challenge.startDate) ~ \(item.challenge.endDate)",
+                participantText: "\(item.challenge.participantCount)명 참여",
+                onBack: { selectedChallenge = nil }, api: boardStore.api, challengeId: item.id
+            )
+        }
         .safeAreaInset(edge: .bottom, spacing: 0){
             BottomNavigationBar(selectedTab: $selectedTab)
         }
-
-        .sheet(item: $selectedCommunity) { community in
-            BoardEntryView(
-                communityId: community.communityId
-            )
-            .environmentObject(boardStore)
-        }
-        
+        .sheet(isPresented: $showBoard, onDismiss: { Task { await reload() } }) {
+            if let selectedCommunityId {
+                BoardEntryView(communityId: selectedCommunityId)
+            }        }
     }
 }
 
@@ -192,15 +233,19 @@ private struct GroupCard: View {
 
 // 챌린지 진행률 카드
 private struct ChallengeProgressCard: View {
+    let title: String
+    let groupName: String
+    let progress: CommunityChallengeProgress
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("7일 감사일기")
+                Text(title)
                     .font(.system(size: 15, weight: .semibold))
 
                 Spacer()
 
-                Text("오늘 완료")
+                Text(progress.todayCompleted ? "오늘 완료" : "오늘 미완료")
                     .font(.system(size: 11, weight: .medium))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
@@ -208,7 +253,7 @@ private struct ChallengeProgressCard: View {
                     .clipShape(Capsule())
             }
 
-            Text("하루 한 걸음 · 5/7일 달성")
+            Text("\(groupName) · \(progress.completedCount)/\(progress.totalCount)일 달성")
                 .font(.system(size: 12))
                 .foregroundStyle(AppColors.textSecondary)
 
@@ -219,7 +264,7 @@ private struct ChallengeProgressCard: View {
 
                     Capsule()
                         .fill(AppColors.primary)
-                        .frame(width: geometry.size.width * 5 / 7)
+                        .frame(width: geometry.size.width * progress.completionRate)
                 }
             }
             .frame(height: 6)

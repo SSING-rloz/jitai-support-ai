@@ -137,15 +137,13 @@ struct ChallengeNotificationView: View {
 
         // MARK: - 저장된 알림 설정 불러오기
 
-        .onAppear {
-            loadSettings()
-        }
+        .task { await loadSettings() }
 
         // MARK: - J31 알림 상세 설정 연결
 
         .fullScreenCover(
             isPresented: $showNotificationSettings,
-            onDismiss: loadSettings
+            onDismiss: { Task { await loadSettings() } }
         ) {
 
             ChallengeNotificationDetailView(
@@ -209,12 +207,16 @@ struct ChallengeNotificationView: View {
 
     // MARK: - 알림 설정 불러오기
 
-    private func loadSettings() {
-
-        settings = ChallengeReminderSettingsStore.load(
-            communityId: communityId,
-            userId: boardStore.currentUserId
-        )
+    private func loadSettings() async {
+        do {
+            settings = try await ChallengeReminderSettingsStore.fetch(
+                api: boardStore.api, communityId: communityId, userId: boardStore.currentUserId
+            )
+        } catch is CancellationError {
+            return
+        } catch {
+            boardStore.errorMessage = error.localizedDescription
+        }
     }
 }
 

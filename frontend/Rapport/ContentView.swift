@@ -15,13 +15,14 @@ import SwiftUI
 enum CommunityRoute: Hashable {
     case search
     case create
-    case created(String)
+    case created(UUID, String)
+    case invitations(UUID?)
 }
 
 struct ContentView: View {
 
     @State private var selectedTab: AppTab = .home
-    @StateObject private var boardStore = BoardGroupStore()
+    @StateObject private var boardStore = BoardGroupStore(demoUser: .selected)
 
     // 화면 이동 기록
     @State private var communityPath: [CommunityRoute] = []
@@ -46,11 +47,15 @@ struct ContentView: View {
                                     path: $communityPath
                                 )
 
-                            case .created(let groupName):
+                            case .created(let communityId, let groupName):
                                 GroupCreatedView(
+                                    communityId: communityId,
                                     groupName: groupName,
                                     path: $communityPath
                                 )
+
+                            case .invitations(let invitationId):
+                                InvitationsView(focusedInvitationId: invitationId)
                             }
                         }
                 }
@@ -70,8 +75,11 @@ struct ContentView: View {
             }
         }
         .environmentObject(boardStore)
-        .task {
-            await boardStore.load()
+        .onOpenURL { url in
+            guard url.scheme == "rapport-community", url.host == "invitation" else { return }
+            selectedTab = .community
+            let invitationId = url.pathComponents.dropFirst().first.flatMap(UUID.init(uuidString:))
+            communityPath = [.invitations(invitationId)]
         }
     }
 

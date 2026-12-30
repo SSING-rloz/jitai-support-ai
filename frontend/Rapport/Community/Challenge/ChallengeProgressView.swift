@@ -19,6 +19,14 @@ struct ChallengeProgressView: View {
     let period: String
     let participantText: String
     let onBack: () -> Void
+    var api: CommunityAPIClient? = nil
+    var challengeId: UUID? = nil
+
+    @State private var remote: CommunityChallengeResponse?
+    @State private var remoteProgress: CommunityChallengeProgress?
+    @State private var mine: [ChallengeCheckIn] = []
+    @State private var week = false
+    @State private var error: String?
 
     @State private var checkIns: [ChallengeCheckIn] = []
 
@@ -28,12 +36,12 @@ struct ChallengeProgressView: View {
 
     // 실제 성공 인증 일수
     private var completedDays: Int {
-        checkIns.filter(\.achieved).count
+        remoteProgress?.completedCount ?? checkIns.filter(\.achieved).count
     }
 
     // 챌린지 기간으로 전체 일수 계산
     private var totalDays: Int {
-        ChallengeCheckInStore.totalDays(period: period)
+        remoteProgress?.totalCount ?? ChallengeCheckInStore.totalDays(period: period)
     }
 
     var body: some View {
@@ -127,6 +135,12 @@ struct ChallengeProgressView: View {
 
                     // MARK: - 달성 현황
 
+                    if api != nil {
+                        Picker("달성 기간", selection: $week) {
+                            Text("전체 기간").tag(false)
+                            Text("이번 주").tag(true)
+                        }.pickerStyle(.segmented)
+                    }
                     progressCard
                         .padding(.top, 26)
 
@@ -137,6 +151,8 @@ struct ChallengeProgressView: View {
                     ) {
                         showCheckIn = true
                     }
+                    .disabled(api != nil && (remote?.isActive != true
+                        || remote.map { !(($0.startDate...$0.endDate).contains(CommunityDay.text(.now))) } == true))
                     .padding(.top, 33)
 
                     // MARK: - 최근 인증 헤더
@@ -220,13 +236,16 @@ struct ChallengeProgressView: View {
         .background(AppColors.background)
 
         // J21 재진입 시 인증 갱신
-        .onAppear(perform: reloadCheckIns)
+        .task(id: week) { await reloadCheckIns() }
+        .alert("챌린지", isPresented: Binding(
+            get: { error != nil }, set: { if !$0 { error = nil } }
+        )) { Button("확인", role: .cancel) {} } message: { Text(error ?? "") }
 
         // MARK: - J22 인증 화면 연결
 
         .fullScreenCover(
             isPresented: $showCheckIn,
-            onDismiss: reloadCheckIns
+            onDismiss: { Task { await reloadCheckIns() } }
         ) {
 
             ChallengeCheckInView(
@@ -236,9 +255,9 @@ struct ChallengeProgressView: View {
                     showCheckIn = false
                 },
                 onSaved: {
-                    reloadCheckIns()
                     showCheckIn = false
-                }
+                },
+                api: api, challengeId: challengeId, participantId: remote?.participantId
             )
         }
 
@@ -250,7 +269,7 @@ struct ChallengeProgressView: View {
 
                 Group {
 
-                    if checkIns.isEmpty {
+                    if mine.isEmpty {
 
                         ContentUnavailableView(
                             "인증 내역이 없어요",
@@ -263,7 +282,7 @@ struct ChallengeProgressView: View {
 
                             LazyVStack(spacing: 12) {
 
-                                ForEach(checkIns) { entry in
+                                ForEach(mine) { entry in
                                     certificationCard(entry)
                                 }
                             }
@@ -301,12 +320,16 @@ struct ChallengeProgressView: View {
                 role: .destructive
             ) {
 
-                ChallengeParticipationStore.leave(
-                    communityId: communityId,
-                    title: title
-                )
-
-                onBack()
+                Task {
+                    do {
+                        if let api, let participantId = remote?.participantId {
+                            try await api.leaveChallenge(participantId)
+                        } else if api == nil {
+                            ChallengeParticipationStore.leave(communityId: communityId, title: title)
+                        }
+                        onBack()
+                    } catch { self.error = error.localizedDescription }
+                }
             }
 
             Button("취소", role: .cancel) {}
@@ -445,6 +468,10 @@ struct ChallengeProgressView: View {
                     AppColors.textPrimary
                 )
 
+                if let author = entry.authorName {
+                    Text(author).font(.system(size: 12, weight: .medium))
+                }
+
                 Text(
                     entry.memo.isEmpty
                         ? (
@@ -480,7 +507,7 @@ struct ChallengeProgressView: View {
             Spacer(minLength: 0)
 
             // 첨부한 사진이 있으면 표시
-            if let data = ChallengeCheckInStore.photoData(
+            if let data = CommunityMedia.data(entry.photoFileName) ?? ChallengeCheckInStore.photoData(
                 fileName: entry.photoFileName
             ),
             let image = UIImage(data: data) {
@@ -511,11 +538,40 @@ struct ChallengeProgressView: View {
 
     // MARK: - 저장된 인증 불러오기
 
-    private func reloadCheckIns() {
+    private func reloadCheckIns() async {
+        if let api, let challengeId {
+            do {
+                async let detail = api.challenge(challengeId)
+                async let progress = api.challengeProgress(challengeId, week: week)
+                async let records = api.challengeRecords(challengeId)
+                async let personal = api.challengeRecords(challengeId, mine: true)
+                let value = try await (detail, progress, records, personal)
+                try Task.checkCancellation()
+                remote = value.0
+                remoteProgress = value.1
+                checkIns = value.2.compactMap(checkIn)
+                mine = value.3.compactMap(checkIn)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.error = error.localizedDescription
+            }
+            return
+        }
 
         checkIns = ChallengeCheckInStore.records(
             communityId: communityId,
             title: title
+        )
+        mine = checkIns
+    }
+
+    private func checkIn(_ record: CommunityChallengeRecord) -> ChallengeCheckIn? {
+        guard let date = CommunityDay.date(record.recordDate) else { return nil }
+        return ChallengeCheckIn(
+            id: record.id, communityId: communityId, challengeTitle: title, date: date,
+            achieved: record.isCompleted, memo: record.comment, photoFileName: record.imageUrl,
+            authorName: record.nickname
         )
     }
 }

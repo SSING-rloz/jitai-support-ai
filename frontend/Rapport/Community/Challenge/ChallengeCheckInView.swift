@@ -18,6 +18,12 @@ struct ChallengeCheckInView: View {
     let title: String
     let onBack: () -> Void
     let onSaved: () -> Void
+    var api: CommunityAPIClient? = nil
+    var challengeId: UUID? = nil
+    var participantId: UUID? = nil
+
+    @State private var savedReference: String?
+    @State private var saving = false
 
     @State private var achieved = true
     @State private var memo = ""
@@ -225,7 +231,7 @@ struct ChallengeCheckInView: View {
         }
         .background(AppColors.background)
 
-        .onAppear(perform: loadTodaysCheckIn)
+        .task { await loadTodaysCheckIn() }
 
         .alert(
             "안내",
@@ -292,7 +298,20 @@ struct ChallengeCheckInView: View {
 
     // MARK: - 오늘 저장한 인증 불러오기
 
-    private func loadTodaysCheckIn() {
+    private func loadTodaysCheckIn() async {
+        if let api, let challengeId {
+            do {
+                let records = try await api.challengeRecords(challengeId, mine: true)
+                guard let record = records.first(where: { $0.recordDate == CommunityDay.text(.now) }) else { return }
+                achieved = record.isCompleted
+                memo = record.comment
+                savedReference = record.imageUrl
+                savedPhotoData = CommunityMedia.data(record.imageUrl)
+            } catch is CancellationError {
+                return
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
 
         guard let existing = ChallengeCheckInStore.today(
             communityId: communityId,
@@ -393,6 +412,20 @@ struct ChallengeCheckInView: View {
     // MARK: - 인증 저장
 
     private func saveCheckIn() {
+        if let api, let participantId {
+            guard !saving, !isLoadingPhoto else { return }
+            saving = true
+            Task {
+                defer { saving = false }
+                do {
+                    let image = CommunityMedia.reference(newPhotoData, existing: removeSavedPhoto ? nil : savedReference)
+                    try await api.saveChallengeRecord(participantId, completed: achieved, comment: memo, imageUrl: image)
+                    onSaved()
+                } catch { errorMessage = error.localizedDescription }
+            }
+            return
+        }
+        guard api == nil else { return }
 
         do {
 

@@ -18,6 +18,7 @@ struct ChallengeCheckIn: Identifiable, Codable {
     let achieved: Bool
     let memo: String
     let photoFileName: String?
+    var authorName: String? = nil
 }
 
 // MARK: - 시연용 기기 내 인증 저장소

@@ -18,6 +18,8 @@ struct ChallengeCreateView: View {
     let existingTitles: [String]
     let onBack: () -> Void
     let onCreated: () -> Void
+    var api: CommunityAPIClient? = nil
+    @State private var isSaving = false
 
     @State private var title = ""
     @State private var introduction = ""
@@ -522,6 +524,26 @@ struct ChallengeCreateView: View {
 
             errorMessage =
                 "같은 제목의 챌린지가 이미 있어요."
+            return
+        }
+
+        if let api {
+            guard !isSaving else { return }
+            isSaving = true
+            Task {
+                defer { isSaving = false }
+                do {
+                    let input = CommunityChallengeRequest(
+                        title: name, description: intro, startDate: CommunityDay.text(startDate),
+                        endDate: CommunityDay.text(endDate), verificationType: steps,
+                        imageUrl: CommunityMedia.reference(photoData)
+                    )
+                    _ = try await api.createChallenge(input, communityId: communityId)
+                    onCreated()
+                } catch {
+                    errorMessage = error.localizedDescription
+                }
+            }
             return
         }
 

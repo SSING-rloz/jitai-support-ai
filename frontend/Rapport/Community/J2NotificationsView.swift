@@ -10,9 +10,18 @@ import SwiftUI
 
 struct NotificationsView: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var boardStore: BoardGroupStore
+    @State private var notifications: [CommunityNotificationResponse] = []
+    @State private var error: String?
     @State private var selectedFilter = "전체"
 
     private let filters = ["전체", "모임", "챌린지"]
+
+    private var visibleNotifications: [CommunityNotificationResponse] {
+        notifications.filter {
+            selectedFilter == "전체" || ($0.category == .challenge ? selectedFilter == "챌린지" : selectedFilter == "모임")
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -68,23 +77,18 @@ struct NotificationsView: View {
 
             ScrollView {
                 VStack(spacing: 12) {
-                    notificationCard(
-                        title: "새로운 초대가 도착했어요",
-                        detail: "마음 산책 모임 · 2시간 전",
-                        category: "모임"
-                    )
-
-                    notificationCard(
-                        title: "게시글이 등록되었어요",
-                        detail: "아침을 여는 사람들 · 어제",
-                        category: "모임"
-                    )
-
-                    notificationCard(
-                        title: "오늘 챌린지 인증을 잊지 마세요",
-                        detail: "7일 감사일기 · 오늘",
-                        category: "챌린지"
-                    )
+                    if let error { Text(error).foregroundStyle(AppColors.textSecondary) }
+                    if visibleNotifications.isEmpty && error == nil {
+                        ContentUnavailableView("알림이 없어요", systemImage: "bell")
+                    }
+                    ForEach(visibleNotifications) { notification in
+                        if notification.category == .invitation {
+                            NavigationLink { InvitationsView() } label: { card(notification) }
+                                .buttonStyle(.plain)
+                        } else {
+                            card(notification)
+                        }
+                    }
                 }
                 .padding(20)
             }
@@ -92,12 +96,31 @@ struct NotificationsView: View {
             Spacer(minLength: 0)
         }
         .background(AppColors.background)
+        .toolbar(.hidden, for: .navigationBar)
+        .task { await load() }
+        .refreshable { await load() }
+    }
+
+    private func load() async {
+        do {
+            notifications = try await boardStore.api?.notifications() ?? []
+            error = nil
+        } catch is CancellationError {
+            return
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func card(_ notification: CommunityNotificationResponse) -> some View {
+        notificationCard(
+            title: notification.title, detail: "\(notification.body) · \(notification.createdAt.communityDateText)"
+        )
     }
 
     private func notificationCard(
         title: String,
-        detail: String,
-        category: String
+        detail: String
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
@@ -121,5 +144,5 @@ struct NotificationsView: View {
 }
 
 #Preview {
-    NotificationsView()
+    NotificationsView().environmentObject(BoardGroupStore.preview())
 }

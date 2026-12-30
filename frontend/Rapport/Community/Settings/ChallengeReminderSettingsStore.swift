@@ -7,6 +7,7 @@
 
 
 import Foundation
+import UserNotifications
 
 // MARK: - 챌린지 알림 설정 데이터
 
@@ -71,6 +72,62 @@ enum ChallengeReminderSettingsStore {
         }
 
         return settings
+    }
+
+    static func fetch(
+        api: CommunityAPIClient?, communityId: UUID, userId: UUID
+    ) async throws -> ChallengeReminderSettings {
+        guard let api else { return load(communityId: communityId, userId: userId) }
+        let value = try await api.notificationPreference(communityId)
+        let time = value.notificationTime.split(separator: ":").compactMap { Int($0) }
+        guard time.count >= 2 else { throw CommunityError.unsupportedData }
+        return ChallengeReminderSettings(isEnabled: value.enabled, hour: time[0], minute: time[1])
+    }
+
+    static func update(
+        _ settings: ChallengeReminderSettings, api: CommunityAPIClient?, communityId: UUID, userId: UUID
+    ) async throws {
+        guard let api else {
+            try save(settings, communityId: communityId, userId: userId)
+            return
+        }
+        let center = UNUserNotificationCenter.current()
+        if settings.isEnabled {
+            guard try await center.requestAuthorization(options: [.alert, .sound]) else {
+                throw ReminderError.permissionDenied
+            }
+        }
+        let value = CommunityNotificationPreference(
+            enabled: settings.isEnabled,
+            notificationTime: String(format: "%02d:%02d:00", settings.hour, settings.minute)
+        )
+        try await api.saveNotificationPreference(value, communityId: communityId)
+        if settings.isEnabled {
+            let content = UNMutableNotificationContent()
+            content.title = "챌린지 인증"
+            content.body = "오늘의 챌린지 기록을 남겨 보세요."
+            content.sound = .default
+            var date = DateComponents(hour: settings.hour, minute: settings.minute)
+            date.timeZone = CommunityDay.calendar.timeZone
+            let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: true)
+            try await center.add(UNNotificationRequest(
+                identifier: storageKey(communityId: communityId, userId: userId), content: content, trigger: trigger
+            ))
+        } else {
+            cancel(communityId: communityId, userId: userId)
+        }
+    }
+
+    static func cancel(communityId: UUID, userId: UUID) {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(
+            withIdentifiers: [storageKey(communityId: communityId, userId: userId)]
+        )
+    }
+
+    private enum ReminderError: LocalizedError {
+        case permissionDenied
+
+        var errorDescription: String? { "기기 설정에서 Rapport의 알림을 허용해 주세요." }
     }
 
     // MARK: - 설정 저장하기

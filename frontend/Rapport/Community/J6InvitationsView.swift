@@ -14,45 +14,13 @@ struct InvitationsView: View {
     // 공통 커뮤니티 데이터 저장소
     @EnvironmentObject private var boardStore: BoardGroupStore
 
-    // 예시 초대 데이터
-    @State private var invitations: [GroupInvitation] = [
-            GroupInvitation(
-                groupName: "퇴근길 산책 친구들",
-                description: "하루 20분 함께 걸으며 건강한 습관을 만들어요.",
-                sender: "서연",
-                category: "운동"
-            ),
-            GroupInvitation(
-                groupName: "주말 힐링 북클럽",
-                description: "좋은 책을 읽고 서로의 생각을 나눠요.",
-                sender: "민지",
-                category: "독서"
-            ),
-            GroupInvitation(
-                groupName: "작은 습관 만들기",
-                description: "작은 목표부터 함께 실천하고 서로 응원해요.",
-                sender: "수빈",
-                category: "자기계발"
-            )
-    ]
-
+    var focusedInvitationId: UUID? = nil
+    @State private var invitations: [CommunityInvitationResponse] = []
     @State private var alertTitle = ""
     @State private var alertMessage = ""
     @State private var showAlert = false
+    @State private var isLoading = false
     @State private var acceptingInvitationId: UUID?
-
-    // 이미 가입한 모임의 초대는 다시 표시하지 않음
-    private var pendingInvitations: [GroupInvitation] {
-        invitations.filter { invitation in
-            guard let community = boardStore.snapshot.communities.first(
-                where: { $0.name == invitation.groupName }
-            ) else {
-                return true
-            }
-
-            return !boardStore.isJoined(community.communityId)
-        }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -85,12 +53,12 @@ struct InvitationsView: View {
                         .font(.system(size: 12))
                         .foregroundStyle(AppColors.textSecondary)
 
-                    if !boardStore.isReady {
+                    if isLoading {
                         ProgressView("초대 목록 확인 중...")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 40)
 
-                    } else if pendingInvitations.isEmpty {
+                    } else if invitations.isEmpty {
                         ContentUnavailableView(
                             "받은 초대가 없어요",
                             systemImage: "envelope.open",
@@ -100,7 +68,7 @@ struct InvitationsView: View {
                         )
 
                     } else {
-                        ForEach(pendingInvitations) { invitation in
+                        ForEach(invitations) { invitation in
                             invitationCard(invitation)
                         }
                     }
@@ -110,6 +78,8 @@ struct InvitationsView: View {
         }
         .background(AppColors.background)
         .toolbar(.hidden, for: .navigationBar)
+        .task { await load() }
+        .refreshable { await load() }
         .alert(alertTitle, isPresented: $showAlert) {
             Button("확인", role: .cancel) {}
         } message: {
@@ -120,19 +90,19 @@ struct InvitationsView: View {
     // MARK: - 초대 카드
 
     private func invitationCard(
-        _ invitation: GroupInvitation
+        _ invitation: CommunityInvitationResponse
     ) -> some View {
 
         VStack(alignment: .leading, spacing: 12) {
 
-            Text(invitation.groupName)
+            Text(invitation.communityName)
                 .font(.system(size: 16, weight: .semibold))
 
-            Text(invitation.description)
+            Text(invitation.communityDescription)
                 .font(.system(size: 13))
                 .foregroundStyle(AppColors.textSecondary)
 
-            Text("초대한 사람 · \(invitation.sender)")
+            Text("초대한 사람 · \(invitation.inviterNickname)")
                 .font(.system(size: 12))
                 .foregroundStyle(AppColors.textSecondary)
 
@@ -140,14 +110,7 @@ struct InvitationsView: View {
 
                 // 초대 거절
                 Button {
-                    invitations.removeAll {
-                        $0.id == invitation.id
-                    }
-
-                    alertTitle = "초대 처리 완료"
-                    alertMessage = "초대를 거절했어요."
-                    showAlert = true
-
+                    decide(invitation, status: .rejected)
                 } label: {
                     Text("거절")
                         .frame(maxWidth: .infinity)
@@ -159,7 +122,7 @@ struct InvitationsView: View {
 
                 // 초대 수락
                 Button {
-                    acceptInvitation(invitation)
+                    decide(invitation, status: .accepted)
 
                 } label: {
                     if acceptingInvitationId == invitation.id {
@@ -176,7 +139,6 @@ struct InvitationsView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .disabled(
                     acceptingInvitationId != nil
-                    || !boardStore.isReady
                     || boardStore.isSaving
                 )
             }
@@ -194,56 +156,43 @@ struct InvitationsView: View {
         }
     }
 
-    // MARK: - 초대 수락 및 영구 저장
-
-    private func acceptInvitation(
-        _ invitation: GroupInvitation
-    ) {
-        guard acceptingInvitationId == nil else { return }
-
-        acceptingInvitationId = invitation.id
-
-        Task { @MainActor in
-            defer {
-                acceptingInvitationId = nil
+    private func load() async {
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let items = try await boardStore.api?.invitations() ?? []
+            if let focusedInvitationId, let item = items.first(where: { $0.id == focusedInvitationId }) {
+                invitations = [item] + items.filter { $0.id != focusedInvitationId }
+            } else {
+                invitations = items
             }
-
-            do {
-                // J4와 동일한 영구 저장 함수 사용
-                _ = try await boardStore.joinDiscoveredCommunity(
-                    name: invitation.groupName,
-                    description: invitation.description,
-                    category: invitation.category
-                )
-
-                // 저장 성공 후 초대 목록에서 제거
-                invitations.removeAll {
-                    $0.id == invitation.id
-                }
-
-                alertTitle = "초대 수락 완료!"
-                alertMessage =
-                    "\(invitation.groupName) 모임에 가입했어요!"
-
-            } catch {
-                // 저장 실패 시 초대는 그대로 유지
-                alertTitle = "초대 수락 실패"
-                alertMessage = error.localizedDescription
-            }
-
+        } catch is CancellationError {
+            return
+        } catch {
+            alertTitle = "초대 목록"
+            alertMessage = error.localizedDescription
             showAlert = true
         }
     }
-}
 
-// MARK: - 예시 초대 모델
-
-private struct GroupInvitation: Identifiable {
-    let id = UUID()
-    let groupName: String
-    let description: String
-    let sender: String
-    let category: String
+    private func decide(_ invitation: CommunityInvitationResponse, status: CommunityInvitationResponse.Status) {
+        guard acceptingInvitationId == nil, let api = boardStore.api else { return }
+        acceptingInvitationId = invitation.id
+        Task {
+            defer { acceptingInvitationId = nil }
+            do {
+                try await api.respond(to: invitation.id, status: status)
+                invitations.removeAll { $0.id == invitation.id }
+                if status == .accepted { await boardStore.refreshMyCommunities() }
+                alertTitle = "초대 처리 완료"
+                alertMessage = status == .accepted ? "\(invitation.communityName) 모임에 가입했어요!" : "초대를 거절했어요."
+            } catch {
+                alertTitle = "초대 처리 실패"
+                alertMessage = error.localizedDescription
+            }
+            showAlert = true
+        }
+    }
 }
 
 #Preview {
